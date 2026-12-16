@@ -70,6 +70,8 @@ interface AgentSummary {
 
 interface AgentFormState {
   editing: boolean;
+  manualKind?: boolean;
+  manualId?: boolean;
   hasToken: boolean;
   clearToken: boolean;
   id: string;
@@ -174,6 +176,35 @@ const STYLE_ID = 'dsh-knot-client-styles';
 const DICTS: Record<string, Record<string, string>> = {
   'zh-CN': {
     title: '远端助手',
+    unread: '未读结果',
+    sendUnknown: '发送未确认',
+    checkProgress: '已保存，正在验证连接…',
+    retrySend: '重试发送',
+    checkFailed: '连接失败，请检查地址和凭证。',
+    copyFailed: '复制失败，请检查剪贴板权限',
+    applyName: '保存',
+    sessionActions: '会话操作',
+    copyId: '复制会话 ID',
+    unpin: '取消置顶',
+    pin: '置顶',
+    rename: '重命名',
+    newMessages: '↓ 新消息',
+    connect: '连接并对话',
+    addressHint: '可粘贴 dsh 启动链接，令牌会自动填入下方。',
+    'direct-transport': '直接连接',
+    'local-transport': '本地连接',
+    'gateway-health': '连接检测',
+    duplicateName: '助手名称已存在，请换一个名称',
+    missingToken: '请在助手设置中填写 dsh 启动令牌',
+    checkToken: '连接凭证无效，请在助手设置中更新。',
+    unreachable: '无法连接助手，请检查地址和远端服务。',
+    privateRoute: '请使用 HTTPS 或 WSS，或确认当前连接经过加密私网。',
+    advanced: '高级设置',
+    review: '待审批',
+    done: '已完成',
+    untitled: '未命名对话',
+    expand: '展开会话列表',
+    collapse: '收起会话列表',
     subtitle: '在私网连接 Paseo 助手和远端 DSH。',
     replyTag: '回复',
     liveTag: '运行中',
@@ -223,7 +254,7 @@ const DICTS: Record<string, Record<string, string>> = {
     fieldHost: '主机地址（IP 或 Tailscale 域名）',
     fieldPort: '本机网关端口（可选）',
     fieldEncryptedOverlay: '我已确认此地址通过加密私网连接（如 Tailscale、Headscale 或 WireGuard）',
-    fieldToken: 'Gateway Token / API Key（独立保存，无需环境变量）',
+    fieldToken: 'dsh 启动令牌',
     fieldTokenKeep: '地址不变时留空可保留令牌',
     fieldClearToken: '清空已保存的 Token',
     fieldModel: '默认模型（可选）',
@@ -298,6 +329,35 @@ const DICTS: Record<string, Record<string, string>> = {
   },
   en: {
     title: 'Remote Agents',
+    unread: 'Unread results',
+    sendUnknown: 'Delivery unconfirmed',
+    checkProgress: 'Saved. Checking connection…',
+    retrySend: 'Retry send',
+    checkFailed: 'Connection failed. Check the address and credentials.',
+    copyFailed: 'Clipboard unavailable',
+    applyName: 'Save',
+    sessionActions: 'Conversation actions',
+    copyId: 'Copy session ID',
+    unpin: 'Unpin',
+    pin: 'Pin',
+    rename: 'Rename',
+    newMessages: '↓ New messages',
+    connect: 'Connect and chat',
+    addressHint: 'Paste a dsh launch link to fill in the token below.',
+    'direct-transport': 'Direct connection',
+    'local-transport': 'Local connection',
+    'gateway-health': 'Connection check',
+    duplicateName: 'This name is already in use',
+    missingToken: 'Add the dsh launch token in agent settings',
+    checkToken: 'Update the connection credentials in agent settings.',
+    unreachable: 'Check the address and make sure the remote service is running.',
+    privateRoute: 'Use HTTPS or WSS, or confirm that the private network is encrypted.',
+    advanced: 'Advanced settings',
+    review: 'Approval needed',
+    done: 'Completed',
+    untitled: 'Untitled chat',
+    expand: 'Show conversations',
+    collapse: 'Hide conversations',
     subtitle: 'Connect to Paseo agents and remote dsh over a private network.',
     replyTag: 'REPLY',
     liveTag: 'LIVE',
@@ -349,7 +409,7 @@ const DICTS: Record<string, Record<string, string>> = {
     fieldPort: 'Local gateway port (optional)',
     fieldEncryptedOverlay:
       'I verified that this endpoint uses an encrypted private network (e.g. Tailscale, Headscale, or WireGuard)',
-    fieldToken: 'Gateway Token / API Key (stored per agent, 0600)',
+    fieldToken: 'dsh launch token',
     fieldTokenKeep: 'Leave blank to keep the token for the same endpoint',
     fieldClearToken: 'Clear saved token',
     fieldModel: 'Model override (optional)',
@@ -426,6 +486,10 @@ const DICTS: Record<string, Record<string, string>> = {
 
 const CSS = `
 .dk-sidebar-icon { color: #695777; }
+.dk-host-icon { position: relative; display: inline-flex; }
+.dk-host-count { position: absolute; right: -6px; top: -6px; border-radius: 12px; padding: 0 3px; min-width: 13px; color: white; background: #3875d7; font: 600 10px/14px system-ui; }
+.dk-host-popup { position: fixed; z-index: 9998; right: 22px; top: 52px; padding: 12px 18px; border-radius: 12px; background: var(--dsw-alias-label-primary,#222); color: var(--dsw-alias-bg-layer-1,#fff); font: 500 13px/1.5 system-ui; box-shadow: 0 6px 24px #0002; cursor: pointer; }
+.dk-unread { font-size: 11px; color: var(--dk-text-2); padding: 4px 10px; }
 body[data-ds-dark-theme] .dk-sidebar-icon { color: #b6a1c4; }
 
 .dk-root {
@@ -675,8 +739,11 @@ body[data-ds-dark-theme] .dk-root {
   padding: 20px 22px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
   display: flex; flex-direction: column; gap: 14px;
 }
+.dk-fields { min-width: 0; padding: 0; border: 0; margin: 0; display: flex; flex-direction: column; gap: 14px; }
 .dk-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .dk-modal-title { font-size: 15px; font-weight: 600; margin: 0; }
+.dk-advanced summary { cursor: pointer; font-size: 13px; color: var(--dk-text-2); }
+.dk-advanced > * + * { margin-top: 10px; }
 .dk-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; }
 .dk-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 500; color: var(--dk-text-2); }
 .dk-field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -690,13 +757,21 @@ body[data-ds-dark-theme] .dk-root {
 /* ==================== NATIVE TWO-PANE CHAT ==================== */
 .dk-chat-page {
   display: grid;
-  grid-template-columns: 256px minmax(0, 1fr);
+  position: relative;
+  grid-template-columns: min(var(--dk-history-width), 50%) 0 minmax(0, 1fr);
   height: 100%;
   overflow: hidden;
   background: var(--dk-surface);
 }
 
 /* Left Rail */
+.dk-divider {
+  position: relative; z-index: 1; width: 10px; margin-left: -5px;
+  cursor: col-resize; touch-action: none; user-select: none;
+}
+.dk-divider:is(:hover, :focus-visible, :active)::after {
+  content: ''; position: absolute; inset: 0 4px; background: var(--dk-text-3);
+}
 .dk-chat-rail {
   min-height: 0;
   background: var(--dk-canvas);
@@ -711,14 +786,18 @@ body[data-ds-dark-theme] .dk-root {
 .dk-rail-controls {
   padding: 0 10px 10px; display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
 }
-.dk-agent-pick {
-  display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px;
-  border-radius: 8px; background: var(--dk-surface); border: 1px solid var(--dk-line);
-}
-.dk-agent-pick select {
-  flex: 1; min-width: 0; border: 0; background: transparent; color: var(--dk-text);
-  font-size: 12.5px; font-weight: 600; font-family: inherit; outline: none; cursor: pointer;
-}
+button.dk-agent-pick { flex-shrink: 0; height: 34px; color: var(--dk-text); }
+.dk-agent-pick .dk-chat-session-title { font-weight: 600; }
+.dk-history { padding-left: 10px; margin: 0 0 6px 11px; border-left: 1px solid var(--dk-line); }
+.dk-attention { flex-shrink: 0; max-height: 30%; overflow: auto; border-bottom: 1px solid var(--dk-line); padding-bottom: 6px; }
+.dk-attention .dk-chat-session-time, .dk-count { color: var(--dk-warn); }
+.dk-chat-page .dk-toggle { position: absolute; z-index: 1; top: 9px; left: calc(min(var(--dk-history-width), 50%) + 10px); }
+.dk-notice { position: absolute; top: 54px; right: 12px; width: min(300px, 85%); z-index: 2; background: var(--dk-surface); box-shadow: var(--dk-shadow-float); border-radius: 9px; }
+.dk-count { position: absolute; top: -6px; right: -5px; font-size: 11px; background: var(--dk-surface); }
+.dk-chat-page.dk-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.dk-collapsed .dk-chat-rail, .dk-collapsed .dk-divider { display: none; }
+.dk-collapsed .dk-toggle { left: 10px; }
+.dk-chat-page .dk-chat-thread-header { padding-left: 50px; }
 .dk-search-row { display: flex; align-items: center; gap: 4px; }
 .dk-search-wrap { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
 .dk-search-icon {
@@ -754,6 +833,21 @@ body[data-ds-dark-theme] .dk-root {
 .dk-chat-session-time {
   font-size: 11px; color: var(--dk-text-3); flex-shrink: 0; font-variant-numeric: tabular-nums;
 }
+.dk-session-row { position: relative; }
+.dk-session-row .dk-more { position: absolute; right: 2px; top: 3px; opacity: 0; font-size: 10px; }
+.dk-session-row:is(:hover,:focus-within) .dk-more, .dk-more[aria-expanded=true] { opacity: 1; }
+.dk-session-row:is(:hover,:focus-within) .dk-chat-session-time { visibility: hidden; }
+.dk-session-row:is(:hover,:focus-within) .dk-chat-session { padding-right: 30px; }
+@media (hover: none) {
+  .dk-session-row .dk-more { opacity: 1; }
+  .dk-session-row .dk-chat-session { padding-right: 30px; }
+  .dk-session-row .dk-chat-session-time { display: none; }
+}
+.dk-pin { color: var(--dk-text-3); font-size: 8px; }
+.dk-actions, .dk-rename { display: flex; align-items: center; gap: 3px; padding: 4px; }
+.dk-actions { flex-direction: column; align-items: stretch; background: var(--dk-surface); border-radius: 9px; box-shadow: var(--dk-shadow); }
+.dk-actions .dk-btn { justify-content: flex-start; }
+.dk-rename input { min-width: 0; }
 .dk-sessions-empty { padding: 24px 12px; text-align: center; font-size: 12px; color: var(--dk-text-3); }
 
 /* Right Thread Pane */
@@ -771,7 +865,7 @@ body[data-ds-dark-theme] .dk-root {
   margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 14px; font-weight: 600; color: var(--dk-text);
 }
-.dk-chat-thread-agent { font-size: 12px; color: var(--dk-text-3); flex-shrink: 0; }
+.dk-chat-thread-agent { font-size: 12px; color: var(--dk-text-3); max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .dk-chat-log { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
 .dk-chat-messages {
@@ -851,7 +945,9 @@ body[data-ds-dark-theme] .dk-root {
 
 /* Floating Pill/Rounded Composer */
 .dk-chat-form { width: 100%; padding: 4px 24px 18px; background: var(--dk-surface); }
-.dk-chat-form-inner { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }
+.dk-delivery { align-self: flex-end; font-size: 12px; }
+.dk-chat-form-inner .dk-jump { position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); box-shadow: var(--dk-shadow-float); border-radius: 20px; }
+.dk-chat-form-inner { position: relative; max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }
 .dk-chat-queue {
   background: var(--dk-fill);
   border: 1px solid var(--dk-line);
@@ -911,7 +1007,11 @@ body[data-ds-dark-theme] .dk-root {
   .dk-page { padding: 18px 16px 32px; }
   .dk-agent-main { flex-direction: column; align-items: flex-start; gap: 10px; }
   .dk-chat-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .dk-chat-rail { max-height: 180px; border-right: 0; border-bottom: 1px solid var(--dk-line); }
+  .dk-divider { display: none; }
+  .dk-chat-page .dk-toggle { left: 6px; top: 9px; }
+  .dk-rail-top { padding-left: 42px; }
+  .dk-chat-page:not(.dk-collapsed) .dk-chat-thread-header { padding-left: 12px; }
+  .dk-chat-rail { max-height: min(42vh, 280px); border-right: 0; border-bottom: 1px solid var(--dk-line); }
   .dk-chat-messages { padding: 18px 16px 24px; }
   .dk-chat-form { padding: 4px 14px 14px; }
   .dk-field-row { grid-template-columns: 1fr; }
@@ -1038,6 +1138,11 @@ function makeIcons(React: ReactModule) {
       ),
     search: (size = 13) =>
       svg([h('circle', { key: 'a', cx: '11', cy: '11', r: '7' }), h('path', { key: 'b', d: 'm20 20-3.5-3.5' })], size),
+    panel: (size = 16) =>
+      svg(
+        [h('rect', { key: 'r', x: 3, y: 4, width: 18, height: 16, rx: 3 }), h('path', { key: 'p', d: 'M9 4v16' })],
+        size,
+      ),
     arrowLeft: (size = 14) =>
       svg([h('path', { key: 'a', d: 'M19 12H5' }), h('path', { key: 'b', d: 'm12 19-7-7 7-7' })], size),
     arrowUpRight: (size = 13) =>
@@ -1129,6 +1234,40 @@ function formatDirectEndpoint(agent: AgentSummary): string {
   return `${scheme}://${host}${omitPort ? '' : `:${port}`}${agent.basePath ?? ''}`;
 }
 
+function withEndpoint(form: AgentFormState, input: string): AgentFormState {
+  const next = { ...form, endpoint: input, paseoProvider: '', encryptedOverlay: false, token: '' };
+  if (!input.trim()) return next;
+  try {
+    const url = new URL(/^(https?|wss?):\/\//i.test(input.trim()) ? input.trim() : `http://${input.trim()}`);
+    if (url.username || url.password || url.hash) return next;
+    const token = url.searchParams.get('token');
+    if (
+      token &&
+      /^https?:\/\//i.test(input.trim()) &&
+      /^https?:$/.test(url.protocol) &&
+      [...url.searchParams.keys()].length === 1
+    ) {
+      next.endpoint = url.origin + url.pathname;
+      next.token = token;
+      next.clearToken = false;
+      next.kind = 'dsh';
+    } else if (!form.editing && !form.manualKind) {
+      next.kind = /^wss?:$/.test(url.protocol) || url.port === '6767' ? 'paseo' : 'dsh';
+    }
+    if (!form.editing && !form.manualId) {
+      next.id = isLoopbackEndpoint(url.hostname)
+        ? [next.kind, url.port || defaultPortForKind(next.kind)].join('-')
+        : url.hostname
+            .replace(/[^a-zA-Z0-9._-]/g, '')
+            .replace(/^[._-]+/, '')
+            .slice(0, 80);
+    }
+  } catch {
+    // Incomplete addresses remain editable and are validated by the host on save.
+  }
+  return next;
+}
+
 function isLoopbackEndpoint(address: string): boolean {
   const hasScheme = /^(?:https?|wss?):\/\//i.test(address);
   const bareIpv6 = !address.startsWith('[') && address.indexOf(':') !== address.lastIndexOf(':');
@@ -1165,7 +1304,7 @@ function isQueuedJob(job?: JobSummary): boolean {
   return Boolean(job?.queued && job.status === 'queued');
 }
 
-function isRunning(job?: JobSummary): boolean {
+function isRunning(job?: Pick<JobSummary, 'status' | 'remoteStop'>): boolean {
   return (
     job?.status === 'queued' ||
     job?.status === 'running' ||
@@ -1182,7 +1321,66 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+type Activity = Pick<JobSummary, 'id' | 'status' | 'remoteStop'> & { approval: boolean };
+
+function makeActivity() {
+  let known: Map<string, Activity> | undefined;
+  const unread = new Set<string>();
+  let selected: string | undefined;
+  function update(items: Activity[]) {
+    const next = new Map(items.map((item) => [item.id, item]));
+    for (const id of unread) if (!next.has(id)) unread.delete(id);
+    for (const item of items) {
+      const previous = known?.get(item.id);
+      if (known && previous?.status !== item.status && (item.status === 'completed' || item.status === 'failed')) {
+        unread.add(item.id);
+      }
+    }
+    known = next;
+    return items.find((item) => item.approval)
+      ? 'review'
+      : unread.size
+        ? items.some((item) => unread.has(item.id) && item.status === 'failed')
+          ? 'chatFailed'
+          : 'done'
+        : items.some((item) => isRunning(item))
+          ? 'liveTag'
+          : '';
+  }
+  return {
+    update,
+    unread,
+    select(id: string) {
+      selected = id;
+    },
+    takeSelection() {
+      const id = selected;
+      selected = undefined;
+      return id;
+    },
+  };
+}
+
+type ActivityFeed = ReturnType<typeof makeActivity>;
+
+function untitled(id: string, t: Translate) {
+  return [t('untitled'), id.slice(-5)].join(' · ');
+}
+
+function connectionError(message: string, t: Translate) {
+  if (message.includes('dsh web launch token is required')) return t('missingToken');
+  if (/gateway credentials require https/i.test(message)) return t('privateRoute');
+  if (/HTTP 40[13]|unauthorized|authentication failed/i.test(message)) return t('checkToken');
+  if (/ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN/.test(message)) return t('unreachable');
+  return message;
+}
+
 interface ChatProps {
+  initialSession: string;
+  remember: (session: string) => void;
+  alerts: JobSummary[];
+  openJob: (job: JobSummary) => void;
+  stateError: string | null;
   agent: AgentSummary;
   agents: AgentSummary[];
   jobs: JobSummary[];
@@ -1193,20 +1391,91 @@ interface ChatProps {
   refreshState: () => Promise<void>;
 }
 
+function retain<K, V>(map: Map<K, V>, key: K, value: V) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > 100) map.delete(map.keys().next().value!);
+}
+
+type SessionPreference = { name?: string; pinned?: boolean };
+
+function sessionPreferences() {
+  const entries = new Map<string, SessionPreference>();
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('dsh-knot:preferences') ?? '[]');
+    for (const [key, value] of saved) {
+      if (typeof key === 'string' && value && (!value.name || typeof value.name === 'string'))
+        retain(entries, key, value);
+    }
+  } catch {
+    // Keep preferences in memory when tab storage is unavailable.
+  }
+  return entries;
+}
+
 function makeRemoteChat(React: ReactModule, ctx: ClientContext, primitives: ChatPrimitives) {
   const h = React.createElement;
   const icons = makeIcons(React);
   const Thread = makeChatThread(React, ctx, primitives);
-  const draftKeys = new Map<string, number>();
+  const preferences = sessionPreferences();
   let nextThreadKey = 0;
+  const defaultWidth = 256;
+  const minWidth = 180;
+  const maxWidth = 420;
+  let historyWidth = defaultWidth;
+  let hideHistory = false;
 
-  return function RemoteChat({ agent, agents, jobs, lang, t, onAgentChange, onClose, refreshState }: ChatProps) {
+  function resizeHistory(handle: HTMLElement, width: number) {
+    historyWidth = Math.max(minWidth, Math.min(maxWidth, Math.round(width)));
+    handle.parentElement!.style.setProperty('--dk-history-width', `${historyWidth}px`);
+    handle.setAttribute('aria-valuenow', String(historyWidth));
+  }
+
+  return function RemoteChat({
+    agent,
+    agents,
+    jobs,
+    lang,
+    t,
+    onAgentChange,
+    onClose,
+    refreshState,
+    initialSession,
+    remember,
+    alerts,
+    openJob,
+    stateError,
+  }: ChatProps) {
     const [sessions, setSessions] = React.useState<RemoteSessionItem[] | null>(null);
     const [loadingSessions, setLoadingSessions] = React.useState(false);
     const [sessionError, setSessionError] = React.useState('');
     const [search, setSearch] = React.useState('');
-    const [thread, setThread] = React.useState(() => ({ key: draftKeys.get(agent.revision) ?? 0, id: '' }));
-    const [shownSessionId, setShownSessionId] = React.useState('');
+    const [collapsed, setCollapsed] = React.useState(hideHistory);
+    const [thread, setThread] = React.useState(() => ({ key: 0, id: initialSession }));
+    const [shownSessionId, setShownSessionId] = React.useState(initialSession);
+    const [expanded, setExpanded] = React.useState(true);
+    const [actions, setActions] = React.useState<string | null>(null);
+    const [renaming, setRenaming] = React.useState(false);
+    const [feedback, setFeedback] = React.useState('');
+    const preferenceKey = (id: string) => JSON.stringify([agent.revision, id]);
+    const preference = (id: string) => preferences.get(preferenceKey(id));
+    const updatePreference = (id: string, changes: SessionPreference) => {
+      retain(preferences, preferenceKey(id), { ...preference(id), ...changes });
+      try {
+        sessionStorage.setItem('dsh-knot:preferences', JSON.stringify([...preferences]));
+      } catch {
+        // In-memory names and pins remain available in restricted webviews.
+      }
+      setActions(null);
+    };
+    React.useEffect(() => {
+      if (!feedback) return;
+      const timer = setTimeout(() => setFeedback(''), 2000);
+      return () => clearTimeout(timer);
+    }, [feedback]);
+    React.useEffect(() => {
+      remember(shownSessionId);
+    }, [shownSessionId, agent.revision]);
     const [refreshCount, setRefreshCount] = React.useState(0);
 
     const reloadSessions = React.useCallback(() => setRefreshCount((count) => count + 1), []);
@@ -1236,29 +1505,198 @@ function makeRemoteChat(React: ReactModule, ctx: ClientContext, primitives: Chat
 
     const openThread = (id = '') => {
       const key = ++nextThreadKey;
-      if (!id) {
-        draftKeys.delete(agent.revision);
-        draftKeys.set(agent.revision, key);
-        if (draftKeys.size > 100) {
-          const oldest = draftKeys.keys().next().value;
-          if (oldest !== undefined) draftKeys.delete(oldest);
-        }
-      }
+      setActions(null);
+      setExpanded(true);
       setShownSessionId(id);
       setThread({ key, id });
     };
     const query = search.trim().toLowerCase();
+    const titles = new Map<string, string>();
+    for (const job of jobs.filter((job) => job.agentId === agent.id).sort(compareJobOrder)) {
+      if (job.sessionId && job.prompt && !titles.has(job.sessionId))
+        titles.set(job.sessionId, job.prompt.trim().replace(/\s+/g, ' ').slice(0, 64));
+    }
+    const label = (item: RemoteSessionItem) =>
+      preference(item.id)?.name ||
+      (item.title !== item.id && item.title?.trim()) ||
+      titles.get(item.id) ||
+      untitled(item.id, t);
     const matches = sessions?.filter(
-      (item) => item.id.toLowerCase().includes(query) || item.title?.toLowerCase().includes(query),
+      (item) => item.id.toLowerCase().includes(query) || label(item).toLowerCase().includes(query),
     );
-    const title = sessions?.find((item) => item.id === shownSessionId)?.title;
-    const connStatus = agent.connection?.status ?? 'unverified';
-    const dotClass =
-      connStatus === 'connected' ? 'dk-dot dk-dot-ok' : connStatus === 'error' ? 'dk-dot dk-dot-err' : 'dk-dot';
+    matches?.sort((a, b) => Number(Boolean(preference(b.id)?.pinned)) - Number(Boolean(preference(a.id)?.pinned)));
+    const selected = sessions?.find((item) => item.id === shownSessionId);
+    const title = selected ? label(selected) : preference(shownSessionId)?.name || titles.get(shownSessionId);
+    const sessionRow = (item: RemoteSessionItem) => {
+      const { id } = item;
+      const open = actions === id;
+      const pinned = preference(id)?.pinned;
+      const time = formatSessionTime(item.updatedAt, lang);
+      const toggle = () => {
+        setActions(open ? null : id);
+        setRenaming(false);
+      };
+      const action = (key: string, onClick: () => void) =>
+        h('button', { type: 'button', className: 'dk-btn dk-btn-sm dk-btn-ghost', onClick }, t(key));
+      return h(
+        'div',
+        {
+          key: id,
+          className: 'dk-session-row',
+          onKeyDown: (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setActions(null);
+          },
+          onBlur: (event: { currentTarget: HTMLElement; relatedTarget: Node | null }) => {
+            if (open && !event.currentTarget.contains(event.relatedTarget)) setActions(null);
+          },
+        },
+        open && renaming
+          ? h(
+              'form',
+              {
+                className: 'dk-rename',
+                onSubmit: (event: { preventDefault(): void; currentTarget: HTMLFormElement }) => {
+                  event.preventDefault();
+                  const name = String(new FormData(event.currentTarget).get('name') ?? '').trim();
+                  updatePreference(id, { name: name || undefined });
+                },
+              },
+              h('input', {
+                className: 'dk-input',
+                name: 'name',
+                maxLength: 100,
+                autoFocus: true,
+                defaultValue: label(item),
+                'aria-label': t('rename'),
+                onFocus: (e: { target: HTMLInputElement }) => e.target.select(),
+              }),
+              h('button', { type: 'submit', className: 'dk-btn dk-btn-sm' }, t('applyName')),
+            )
+          : h(
+              'button',
+              {
+                type: 'button',
+                className: 'dk-chat-session',
+                'aria-current': shownSessionId === id ? 'true' : undefined,
+                title: label(item),
+                onClick: () => {
+                  if (shownSessionId !== id) openThread(id);
+                  else setActions(null);
+                },
+              },
+              pinned ? h('span', { className: 'dk-pin', title: t('pin') }, '◆') : null,
+              h('span', { className: 'dk-chat-session-title' }, label(item)),
+              time ? h('span', { className: 'dk-chat-session-time' }, time) : null,
+            ),
+        open && renaming
+          ? null
+          : h(
+              'button',
+              {
+                type: 'button',
+                className: 'dk-more dk-btn dk-btn-icon dk-btn-ghost',
+                'aria-label': t('sessionActions'),
+                'aria-expanded': open,
+                onClick: toggle,
+              },
+              '•••',
+            ),
+        open && !renaming
+          ? h(
+              'div',
+              { className: 'dk-actions' },
+              action('rename', () => setRenaming(true)),
+              action(pinned ? 'unpin' : 'pin', () => updatePreference(id, { pinned: !pinned })),
+              action('copyId', async () => {
+                setActions(null);
+                try {
+                  await navigator.clipboard.writeText(id);
+                  setFeedback(t('copiedShort'));
+                } catch {
+                  setFeedback(t('copyFailed'));
+                }
+              }),
+            )
+          : null,
+      );
+    };
+    const agentRow = (item: AgentSummary) => {
+      const status = item.connection?.status;
+      return h(
+        'button',
+        {
+          key: item.id,
+          type: 'button',
+          className: 'dk-chat-session dk-agent-pick',
+          'aria-expanded': item.id === agent.id && expanded,
+          onClick: () => {
+            if (item.id !== agent.id) onAgentChange(item.id);
+            else setExpanded((prev) => !prev);
+          },
+        },
+        h('span', {
+          className: status === 'connected' ? 'dk-dot dk-dot-ok' : status === 'error' ? 'dk-dot dk-dot-err' : 'dk-dot',
+        }),
+        h('span', { className: 'dk-chat-session-title' }, item.id),
+        h(
+          'span',
+          { className: 'dk-chat-session-time' },
+          t(status === 'connected' ? 'statusConnected' : status === 'error' ? 'statusFailed' : 'statusUnverified'),
+        ),
+      );
+    };
+    const agentIndex = agents.indexOf(agent);
+    const attention = alerts.filter(
+      (job) => job.agentId !== agent.id || !shownSessionId || job.sessionId !== shownSessionId,
+    );
+    const unread = attention.filter((job) => !isRunning(job));
+    const notice = attention.find((job) => job.pendingApproval) ?? unread[0];
+    const [showNotice, setShowNotice] = React.useState(false);
+    React.useEffect(() => {
+      if (!notice) return;
+      setShowNotice(true);
+      const timer = setTimeout(() => setShowNotice(false), 4500);
+      return () => clearTimeout(timer);
+    }, [notice?.id, notice?.status]);
+    const alertButton = (job: JobSummary) =>
+      h(
+        'button',
+        {
+          key: job.id,
+          type: 'button',
+          className: 'dk-chat-session dk-task',
+          onClick: () => {
+            if (job.agentId === agent.id && job.sessionId) openThread(job.sessionId);
+            else openJob(job);
+          },
+        },
+        h(
+          'span',
+          { className: 'dk-chat-session-title' },
+          job.agentId,
+          job.prompt ? ` · ${job.prompt.slice(0, 40)}` : '',
+        ),
+        h(
+          'span',
+          { className: 'dk-chat-session-time' },
+          t(
+            job.pendingApproval
+              ? 'review'
+              : isRunning(job)
+                ? 'liveTag'
+                : job.status === 'failed'
+                  ? 'chatFailed'
+                  : 'done',
+          ),
+        ),
+      );
 
     return h(
       'div',
-      { className: 'dk-root dk-chat-page' },
+      {
+        className: collapsed ? 'dk-root dk-chat-page dk-collapsed' : 'dk-root dk-chat-page',
+        style: { '--dk-history-width': `${historyWidth}px` },
+      },
       h(
         'aside',
         { className: 'dk-chat-rail', 'aria-label': t('historyHeading') },
@@ -1286,21 +1724,6 @@ function makeRemoteChat(React: ReactModule, ctx: ClientContext, primitives: Chat
         h(
           'div',
           { className: 'dk-rail-controls' },
-          h(
-            'div',
-            { className: 'dk-agent-pick' },
-            h('span', { className: dotClass, 'aria-hidden': true }),
-            h(
-              'select',
-              {
-                'aria-label': t('agentsHeading'),
-                value: agent.id,
-                onChange: (event: { target: HTMLSelectElement }) => onAgentChange(event.target.value),
-              },
-              agents.map((item) => h('option', { key: item.id, value: item.id }, item.id)),
-            ),
-            h('span', { className: 'dk-agent-kind dk-mono' }, agent.kind),
-          ),
           h(
             'div',
             { className: 'dk-search-row' },
@@ -1334,57 +1757,97 @@ function makeRemoteChat(React: ReactModule, ctx: ClientContext, primitives: Chat
         h(
           'div',
           { className: 'dk-chat-session-list' },
-          sessionError
+          stateError ? h('div', { role: 'alert', className: 'dk-errbox' }, stateError) : null,
+          attention.length
             ? h(
                 'div',
-                { className: 'dk-errbox', role: 'alert', style: { margin: '4px 2px 8px' } },
-                h('span', null, `${t('historyErrorTitle')}: ${sessionError}`),
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dk-btn dk-btn-sm',
-                    style: { alignSelf: 'flex-start' },
-                    onClick: reloadSessions,
-                  },
-                  t('retry'),
-                ),
+                { className: 'dk-attention', 'aria-live': 'polite' },
+                unread.length ? h('div', { className: 'dk-unread' }, t('unread'), ' · ', unread.length) : null,
+                attention.map(alertButton),
               )
             : null,
-          matches?.length
-            ? matches.map((item) => {
-                const relTime = formatSessionTime(item.updatedAt, lang);
-                return h(
-                  'button',
-                  {
-                    key: item.id,
-                    type: 'button',
-                    className: 'dk-chat-session',
-                    'aria-current': shownSessionId === item.id ? 'true' : undefined,
-                    title: item.title ? `${item.title} (${item.id})` : item.id,
-                    onClick: () => {
-                      if (shownSessionId !== item.id) openThread(item.id);
-                    },
-                  },
-                  h('span', { className: 'dk-chat-session-title' }, item.title || item.id),
-                  relTime ? h('span', { className: 'dk-chat-session-time' }, relTime) : null,
-                );
-              })
-            : !sessionError
+          agents.slice(0, agentIndex + 1).map(agentRow),
+          h(
+            'div',
+            { className: 'dk-history', hidden: !expanded && !query },
+            sessionError
               ? h(
                   'div',
-                  { className: 'dk-sessions-empty', role: 'status' },
-                  t(!sessions ? 'loadingHistory' : query ? 'noHistoryMatch' : 'noHistory'),
+                  { className: 'dk-errbox', role: 'alert', style: { margin: '4px 2px 8px' } },
+                  h('span', null, connectionError(sessionError, t)),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dk-btn dk-btn-sm',
+                      style: { alignSelf: 'flex-start' },
+                      onClick: reloadSessions,
+                    },
+                    t('retry'),
+                  ),
+                  h('button', { type: 'button', className: 'dk-btn dk-btn-sm', onClick: onClose }, t('chatBack')),
                 )
               : null,
+            matches?.length
+              ? matches.map(sessionRow)
+              : !sessionError
+                ? h(
+                    'div',
+                    { className: 'dk-sessions-empty', role: 'status' },
+                    t(!sessions ? 'loadingHistory' : query ? 'noHistoryMatch' : 'noHistory'),
+                  )
+                : null,
+          ),
+          agents.slice(agentIndex + 1).map(agentRow),
         ),
       ),
+      h('div', {
+        className: 'dk-divider',
+        role: 'separator',
+        tabIndex: 0,
+        'aria-label': t('historyHeading'),
+        'aria-orientation': 'vertical',
+        'aria-valuemin': minWidth,
+        'aria-valuemax': maxWidth,
+        'aria-valuenow': historyWidth,
+        onPointerDown: (event: PointerEvent & { currentTarget: HTMLElement }) => {
+          if (event.button === 0 && event.isPrimary) event.currentTarget.setPointerCapture(event.pointerId);
+        },
+        onPointerMove: (event: PointerEvent & { currentTarget: HTMLElement }) => {
+          const handle = event.currentTarget;
+          if (!handle.hasPointerCapture(event.pointerId)) return;
+          resizeHistory(handle, event.clientX - handle.parentElement!.getBoundingClientRect().left);
+        },
+        onDoubleClick: (event: { currentTarget: HTMLElement }) => resizeHistory(event.currentTarget, defaultWidth),
+        onKeyDown: (event: KeyboardEvent & { currentTarget: HTMLElement }) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          resizeHistory(event.currentTarget, historyWidth + (event.key === 'ArrowLeft' ? -16 : 16));
+        },
+      }),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'dk-btn dk-btn-icon dk-btn-ghost dk-toggle',
+          title: t(collapsed ? 'expand' : 'collapse'),
+          'aria-label': t(collapsed ? 'expand' : 'collapse'),
+          'aria-expanded': !collapsed,
+          onClick: () => {
+            hideHistory = !collapsed;
+            setCollapsed(hideHistory);
+          },
+        },
+        icons.panel(16),
+        collapsed && attention.length ? h('span', { className: 'dk-count' }, attention.length) : null,
+      ),
+      feedback ? h('div', { className: 'dk-toast', role: 'status' }, feedback) : null,
+      showNotice && notice ? h('div', { className: 'dk-notice', role: 'status' }, alertButton(notice)) : null,
       h(Thread, {
         key: thread.key,
         agent,
         jobs,
         session: thread.id,
-        draftKey: thread.key,
         title,
         lang,
         t,
@@ -1400,7 +1863,6 @@ interface ThreadProps {
   agent: AgentSummary;
   jobs: JobSummary[];
   session: string;
-  draftKey: number;
   title?: string;
   lang: Language;
   t: Translate;
@@ -1463,12 +1925,20 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
   const h = React.createElement;
   const icons = makeIcons(React);
   const { CommandText, MarkdownText, UserMessageBubble } = primitives;
-  const submissions = new Map<string, { message: string; sessionId: string; id: string }>();
+  type Submission = {
+    message: string;
+    sessionId: string;
+    id: string;
+    pending?: Promise<JobSummary>;
+    failure?: string;
+    retry?: boolean;
+  };
+  const submissions = new Map<string, Submission>();
+  const views = new Map<string, { draft: string; top?: number; lastUpdate?: number }>();
   return function ChatThread({
     agent,
     jobs,
     session,
-    draftKey,
     title,
     lang,
     t,
@@ -1477,10 +1947,16 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
     refreshState,
   }: ThreadProps) {
     const [sessionId, setSessionId] = React.useState(session);
-    const submissionKey = (id: string) => `${agent.revision}\0${id ? `session:${id}` : `draft:${draftKey}`}`;
-    const submission = React.useRef(submissions.get(submissionKey(session)));
-    const [input, setInput] = React.useState(() => submission.current?.message ?? '');
-    const [sending, setSending] = React.useState(false);
+    const submissionKey = (id: string) => JSON.stringify([agent.revision, id]);
+    const viewKey = submissionKey(sessionId);
+    const view = React.useRef(views.get(viewKey) ?? { draft: '' });
+    const submission = React.useRef(submissions.get(viewKey));
+    const [input, setInput] = React.useState(() => view.current.draft);
+    const [sending, setSending] = React.useState(Boolean(submission.current?.pending));
+    const [sendFailure, setSendFailure] = React.useState(
+      submission.current?.pending ? undefined : submission.current?.failure,
+    );
+    const [newMessages, setNewMessages] = React.useState(false);
     const [acting, setActing] = React.useState(false);
     const [error, setError] = React.useState('');
     const [jobError, setJobError] = React.useState('');
@@ -1508,7 +1984,15 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
     const actionLock = React.useRef(false);
     const log = React.useRef<HTMLDivElement | null>(null);
     const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
-    const followTail = React.useRef(true);
+    const followTail = React.useRef(view.current.top === undefined);
+    const restoreTop = React.useRef(view.current.top);
+    React.useEffect(() => {
+      retain(views, viewKey, view.current);
+      return () => {
+        if (views.get(viewKey) === view.current && !view.current.draft && view.current.top === undefined)
+          views.delete(viewKey);
+      };
+    }, [viewKey]);
     const canReadHistory = Boolean(agent.supportsSessionMessages && session);
     const isAvailableAndRunning = (job?: JobSummary) =>
       Boolean(job && !unavailableJobIds.includes(job.id) && isRunning(job));
@@ -1611,6 +2095,7 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
           setObservedJob(job);
         }
         if (job.sessionId) {
+          if (!session && views.get(submissionKey('')) === view.current) views.delete(submissionKey(''));
           setSessionId(job.sessionId);
           onSession(job.sessionId);
         }
@@ -1686,67 +2171,116 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
       };
     }, [progressId, progressIsOwn, agent.id, agent.revision, applyProgress, refreshState]);
 
+    const latestUpdate = Math.max(
+      observedJob?.updatedAt ?? 0,
+      ...turns.map((job) => job.updatedAt),
+      ...jobs.filter(belongsToSession).map((job) => job.updatedAt),
+    );
+    const jumpToLatest = () => {
+      followTail.current = true;
+      restoreTop.current = undefined;
+      view.current.top = undefined;
+      view.current.lastUpdate = latestUpdate;
+      setNewMessages(false);
+      if (log.current) log.current.scrollTop = log.current.scrollHeight;
+    };
     React.useEffect(() => {
-      if (followTail.current && log.current) log.current.scrollTop = log.current.scrollHeight;
-    }, [history, turns, observedJob]);
+      const el = log.current;
+      if (!el || historyPending) return;
+      if (followTail.current) jumpToLatest();
+      else {
+        if (restoreTop.current !== undefined) {
+          el.scrollTop = restoreTop.current;
+          restoreTop.current = undefined;
+        }
+        if (latestUpdate > (view.current.lastUpdate ?? latestUpdate)) setNewMessages(true);
+      }
+    }, [history, historyPending, latestUpdate, sending, sendFailure]);
 
-    const send = async () => {
+    const send = () => {
       const message = input.trim();
-      if (!message || composerBlocked || sendLock.current || actionLock.current) return;
-      const key = submissionKey(sessionId);
-      let request = submissions.get(key) ?? submission.current;
-      const retry = Boolean(request?.message === message && request.sessionId === sessionId);
-      if (!request || !retry) {
-        const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-          byte.toString(16).padStart(2, '0'),
-        ).join('');
-        request = { message, sessionId, id };
-      }
-      submissions.set(key, request);
-      if (submissions.size > 100) {
-        const oldest = submissions.keys().next().value;
-        if (oldest !== undefined) submissions.delete(oldest);
-      }
+      if (!message || composerBlocked || sendLock.current || actionLock.current || sending) return;
+      const previous = submissions.get(viewKey);
+      if (previous?.pending) return;
+      const retry = previous?.message === message && previous.sessionId === sessionId;
+      const id = retry
+        ? previous.id
+        : Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const request: Submission = { message, sessionId, id, retry };
+      retain(submissions, viewKey, request);
       submission.current = request;
       sendLock.current = true;
+      view.current.draft = '';
+      setInput('');
+      setSendFailure(undefined);
       setSending(true);
       setError('');
       setJobError('');
-      followTail.current = true;
-      try {
-        const job = await apiPost<JobSummary>(
-          ctx,
-          '/api/dsh-knot/ask',
-          {
-            agentId: agent.id,
-            revision: agent.revision,
-            message: request.message,
-            clientMessageId: request.id,
-            ...(request.sessionId ? { sessionId: request.sessionId, queue: true } : {}),
-          },
-          15_000,
-        );
-        if (submissions.get(key) === request) submissions.delete(key);
-        void refreshState();
-        if (!alive.current) return;
-        submission.current = undefined;
-        setInput('');
-        if (job.id === initialJob?.id || (retry && job.status === 'completed' && canReadHistory)) {
-          applyProgress(job, false);
-          return;
-        }
-        setTurns((current) => [
-          ...current.filter(({ id }) => id !== job.id).slice(-29),
-          { ...job, prompt: request.message },
-        ]);
-        if (!isQueuedJob(job)) applyProgress(job, true);
-      } catch (error) {
-        if (alive.current) setError(errorMessage(error));
-      } finally {
-        sendLock.current = false;
-        if (alive.current) setSending(false);
-      }
+      jumpToLatest();
+      request.pending = apiPost<JobSummary>(
+        ctx,
+        '/api/dsh-knot/ask',
+        {
+          agentId: agent.id,
+          revision: agent.revision,
+          message,
+          clientMessageId: id,
+          ...(sessionId ? { sessionId, queue: true } : {}),
+        },
+        15_000,
+      );
+      // Acknowledgements can arrive while the user is viewing another thread.
+      request.pending.then(
+        () => void refreshState(),
+        (error: unknown) => {
+          request.failure = errorMessage(error);
+        },
+      );
     };
+
+    React.useEffect(() => {
+      const request = submission.current;
+      if (!sending || !request?.pending) return;
+      let detached = false;
+      void request.pending
+        .then(
+          (acknowledged) => {
+            if (detached) return;
+            const job =
+              jobs.find((item) => item.id === acknowledged.id && item.updatedAt >= acknowledged.updatedAt) ??
+              acknowledged;
+            if (submissions.get(viewKey) === request) submissions.delete(viewKey);
+            submission.current = undefined;
+            view.current.draft = '';
+            setInput('');
+            if (job.id === initialJob?.id || (request.retry && job.status === 'completed' && canReadHistory)) {
+              applyProgress(job, false);
+            } else {
+              setTurns((current) => [
+                ...current.filter(({ id }) => id !== job.id).slice(-29),
+                { ...job, prompt: request.message },
+              ]);
+              if (!isQueuedJob(job)) applyProgress(job, true);
+            }
+          },
+          (error: unknown) => {
+            if (detached) return;
+            request.pending = undefined;
+            view.current.draft = request.message;
+            setInput(request.message);
+            setSendFailure(errorMessage(error));
+          },
+        )
+        .finally(() => {
+          if (!detached) {
+            sendLock.current = false;
+            setSending(false);
+          }
+        });
+      return () => {
+        detached = true;
+      };
+    }, [sending]);
 
     const actOnJob = async (path: 'cancel' | 'respond', job: JobSummary, fields: Record<string, unknown> = {}) => {
       if (actionLock.current) return;
@@ -2341,7 +2875,10 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
       return items;
     };
 
-    const endpoint = formatDirectEndpoint(agent);
+    const firstPrompt = history
+      ?.find((message) => message.role === 'user')
+      ?.text.trim()
+      .slice(0, 64);
 
     return h(
       'section',
@@ -2352,8 +2889,14 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
         h(
           'div',
           { className: 'dk-chat-thread-left' },
-          h('h2', { title: title || sessionId }, title || sessionId || t('chatNewSession')),
-          h('span', { className: 'dk-chat-thread-agent' }, `${agent.id} · ${agent.kind}`),
+          h(
+            'h2',
+            { title: title || sessionId },
+            (title === untitled(sessionId, t) ? undefined : title) ||
+              firstPrompt ||
+              (sessionId ? untitled(sessionId, t) : t('chatNewSession')),
+          ),
+          h('span', { className: 'dk-chat-thread-agent' }, agent.id),
         ),
         sessionId
           ? h(
@@ -2374,7 +2917,13 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
           className: 'dk-chat-log',
           ref: log,
           onScroll: ({ currentTarget }: { currentTarget: HTMLDivElement }) => {
-            followTail.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight < 64;
+            if (historyPending) return;
+            followTail.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight < 12;
+            view.current.top = followTail.current ? undefined : currentTarget.scrollTop;
+            if (followTail.current) {
+              setNewMessages(false);
+              view.current.lastUpdate = latestUpdate;
+            }
           },
         },
         h(
@@ -2385,7 +2934,7 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
             ? h(
                 'div',
                 { className: 'dk-errbox', role: 'alert' },
-                h('span', null, `${t('chatHistoryError')}: ${historyError}`),
+                h('span', null, connectionError(historyError, t)),
                 h(
                   'button',
                   {
@@ -2402,17 +2951,24 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
           session && !agent.supportsSessionMessages
             ? h('div', { className: 'dk-infobox' }, t('chatHistoryUnavailable'))
             : null,
-          !sessionId && !turns.length
+          !sessionId && !turns.length && !sending
             ? h(
                 'div',
                 { className: 'dk-chat-welcome' },
                 h('span', { className: 'dk-chat-welcome-mark', 'aria-hidden': true }, icons.knot(18)),
                 h('div', { className: 'dk-chat-welcome-title' }, agent.id),
-                h('div', { className: 'dk-muted dk-mono' }, endpoint),
                 h('div', { className: 'dk-muted', style: { marginTop: '4px' } }, t('chatEmpty')),
               )
             : null,
           renderConversation(),
+          sending && submission.current && !jobs.some((job) => job.id === `chat-${submission.current?.id}`)
+            ? h(
+                'div',
+                { className: 'dk-chat-turn' },
+                h(UserMessageBubble, { className: 'dk-chat-user' }, submission.current.message),
+                h('div', { role: 'status', className: 'dk-muted dk-delivery' }, t('chatSending')),
+              )
+            : null,
         ),
       ),
       h(
@@ -2427,6 +2983,26 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
         h(
           'div',
           { className: 'dk-chat-form-inner' },
+          newMessages
+            ? h('button', { type: 'button', className: 'dk-btn dk-jump', onClick: jumpToLatest }, t('newMessages'))
+            : null,
+          sendFailure
+            ? h(
+                'div',
+                { className: 'dk-errbox', role: 'alert' },
+                h('span', null, t('sendUnknown'), ' · ', connectionError(sendFailure, t)),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dk-btn dk-btn-sm',
+                    disabled: composerBlocked || acting || sending,
+                    onClick: send,
+                  },
+                  t('retrySend'),
+                ),
+              )
+            : null,
           copyStatus
             ? h('div', { className: 'dk-muted', role: 'status', style: { paddingLeft: '6px' } }, copyStatus)
             : null,
@@ -2480,7 +3056,12 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
               placeholder: t('chatPlaceholder'),
               value: input,
               readOnly: sending,
-              onInput: (event: { target: HTMLTextAreaElement }) => setInput(event.target.value),
+              onInput: (event: { target: HTMLTextAreaElement }) => {
+                view.current.draft = event.target.value;
+                if (submission.current) submission.current.failure = undefined;
+                setInput(event.target.value);
+                setSendFailure(undefined);
+              },
               onKeyDown: (event: {
                 key: string;
                 shiftKey: boolean;
@@ -2521,10 +3102,22 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
   };
 }
 
-function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatPrimitives) {
+function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatPrimitives, activity: ActivityFeed) {
   const h = React.createElement;
   const icons = makeIcons(React);
   const Chat = makeRemoteChat(React, ctx, primitives);
+
+  const sessions = new Map<string, string>();
+  let lastRevision = '';
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('dsh-knot:last') ?? 'null');
+    if (typeof saved?.revision === 'string' && typeof saved.session === 'string') {
+      lastRevision = saved.revision;
+      sessions.set(lastRevision, saved.session);
+    }
+  } catch {
+    // Restricted webviews can still resume in memory.
+  }
 
   return function KnotDashboard() {
     const locale = getClientService<ClientLocale>(ctx, 'locale');
@@ -2534,10 +3127,19 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
     const [error, setError] = React.useState<string | null>(null);
     const [expandedDoctor, setExpandedDoctor] = React.useState<Record<string, boolean>>({});
     const [checkingDoctor, setCheckingDoctor] = React.useState(false);
-    const [chatAgentId, setChatAgentId] = React.useState('');
+    const [chatAgentId, setChatAgentId] = React.useState<string | null>(null);
+    const firstOpen = React.useRef(true);
+    const visible = React.useRef({ agentId: '', session: '' });
     const [toast, setToast] = React.useState<string | null>(null);
     const [form, setForm] = React.useState<AgentFormState | null>(null);
     const [saving, setSaving] = React.useState(false);
+    const [formError, setFormError] = React.useState('');
+    const closeForm = () => {
+      if (!saving) {
+        setForm(null);
+        setFormError('');
+      }
+    };
     const [catalog, setCatalog] = React.useState<{
       key: string;
       providers?: Array<{ id: string; label: string }>;
@@ -2589,6 +3191,18 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
       try {
         const next = await apiPost<KnotState>(ctx, '/api/dsh-knot/state', {}, 15_000);
         if (current !== stateRequest.current) return;
+        activity.update(
+          next.jobs.map(({ id, status, pendingApproval, remoteStop }) => ({
+            id,
+            status,
+            approval: Boolean(pendingApproval),
+            remoteStop,
+          })),
+        );
+        for (const job of next.jobs) {
+          if (job.agentId === visible.current.agentId && job.sessionId === visible.current.session)
+            activity.unread.delete(job.id);
+        }
         setState(next);
         hasRunningRef.current = next.jobs.some((j) => j.status === 'running' || j.status === 'queued');
         setError(null);
@@ -2614,6 +3228,7 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
       schedule();
       return () => {
         cancelled = true;
+        stateRequest.current++;
         if (timer) clearTimeout(timer);
       };
     }, [refreshState]);
@@ -2629,12 +3244,19 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
         );
         const nextOpen: Record<string, boolean> = {};
         for (const item of result.agents) {
-          nextOpen[item.id] = true;
+          nextOpen[item.id] = !onlyAgent;
         }
         setExpandedDoctor((prev) => ({ ...prev, ...nextOpen }));
         await refreshState();
+        const steps = result.agents.find((item) => item.id === onlyAgent)?.steps;
+        if (onlyAgent) {
+          const failed = steps?.find((step) => !step.ok);
+          if (!steps?.length || failed) return failed?.detail || t('checkFailed');
+        }
+        return '';
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
+        return errorMessage(err);
       } finally {
         setCheckingDoctor(false);
       }
@@ -2678,7 +3300,7 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
         hasToken: false,
         clearToken: false,
         id: '',
-        kind: 'paseo',
+        kind: 'dsh',
         transport: 'direct',
         endpoint: '',
         host: '',
@@ -2733,7 +3355,11 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
             dshCwd: form.dshCwd.trim(),
           },
         );
-        if (catalogRequest.current === revision) setCatalog({ key: catalogKey, providers });
+        if (catalogRequest.current === revision) {
+          setCatalog({ key: catalogKey, providers });
+          if (providers.length === 1)
+            setForm((cur) => (cur === form ? { ...cur, paseoProvider: providers[0]!.id } : cur));
+        }
       } catch (error) {
         if (catalogRequest.current === revision) {
           setCatalog({ key: catalogKey, error: error instanceof Error ? error.message : String(error) });
@@ -2744,8 +3370,10 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
     const saveAgentForm = async () => {
       if (!form || saving) return;
       setSaving(true);
+      setFormError('');
       const savedId = form.id.trim();
       try {
+        if (!form.editing && state?.agents.some((agent) => agent.id === savedId)) throw new Error(t('duplicateName'));
         const { agents } = await apiPost<{ agents: AgentSummary[] }>(ctx, '/api/dsh-knot/agent-save', {
           id: savedId,
           kind: form.kind,
@@ -2760,15 +3388,28 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
           dshCwd: form.kind === 'paseo' ? form.dshCwd : undefined,
           paseoProvider: form.kind === 'paseo' ? form.paseoProvider : undefined,
         });
+        stateRequest.current++;
         setState((prev) =>
           prev ? { ...prev, agents, jobs: prev.jobs.filter((job) => job.agentId !== savedId) } : prev,
         );
+        const saved = agents.find((agent) => agent.id === savedId);
+        setForm({
+          ...form,
+          id: savedId,
+          editing: true,
+          hasToken: Boolean(saved?.hasToken),
+          token: '',
+          clearToken: false,
+        });
+        const failure = await runDoctorAll(savedId);
+        if (failure) {
+          setFormError(connectionError(failure, t));
+          return;
+        }
         setForm(null);
-        showToast(t('savedAgentToast'));
-        await refreshState();
-        void runDoctorAll(savedId);
+        setChatAgentId(savedId);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err));
+        setFormError(connectionError(errorMessage(err), t));
       } finally {
         setSaving(false);
       }
@@ -2810,17 +3451,78 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
     const runningJobs = jobs.filter(isRunning);
     const sharedCount = state?.mcp.allowSessions.length ?? 0;
 
+    const alerts = jobs
+      .filter(
+        (job) =>
+          activity.unread.has(job.id) ||
+          (job.status === 'running' && job.pendingApproval) ||
+          (job.sessionId && isRunning(job)),
+      )
+      .sort((a, b) => Number(Boolean(b.pendingApproval)) - Number(Boolean(a.pendingApproval)));
+    const openJob = (job: JobSummary) => {
+      const agent = agents.find((item) => item.id === job.agentId);
+      if (!agent) return;
+      if (!job.sessionId) {
+        activity.unread.delete(job.id);
+        setChatAgentId('');
+        visible.current = { agentId: '', session: '' };
+        if (job.error || job.text) setError(connectionError(job.error || job.text, t));
+        return;
+      }
+      sessions.set(agent.revision, job.sessionId);
+      setChatAgentId(agent.id);
+    };
+    React.useEffect(() => {
+      if (!state || !firstOpen.current) return;
+      firstOpen.current = false;
+      if (!agents.length) {
+        setChatAgentId('');
+        openAddForm();
+        return;
+      }
+      const selected = activity.takeSelection();
+      const notification =
+        alerts.find((job) => job.id === selected) ??
+        alerts.find((job) => job.pendingApproval || activity.unread.has(job.id));
+      if (notification) openJob(notification);
+      else setChatAgentId((agents.find((agent) => agent.revision === lastRevision) ?? agents[0]!).id);
+    }, [state]);
     const chatAgent = agents.find((agent) => agent.id === chatAgentId);
+    const remember = (session: string) => {
+      if (!chatAgent) return;
+      const revision = chatAgent.revision;
+      lastRevision = revision;
+      visible.current = { agentId: chatAgent.id, session };
+      for (const job of alerts)
+        if (job.agentId === chatAgent.id && job.sessionId === session) activity.unread.delete(job.id);
+      sessions.set(revision, session);
+      for (const key of sessions.keys()) if (!agents.some((item) => item.revision === key)) sessions.delete(key);
+      try {
+        sessionStorage.setItem('dsh-knot:last', JSON.stringify({ revision, session }));
+      } catch {
+        // The in-memory selection remains available when storage is disabled.
+      }
+    };
+    if (!state && !error) return null;
+    if (chatAgentId === null && !error && agents.length) return null;
     if (chatAgent) {
       return h(Chat, {
         key: chatAgent.revision,
+        initialSession: sessions.get(chatAgent.revision) ?? '',
+        remember,
+        alerts,
+        openJob,
+        stateError: error,
         agent: chatAgent,
         agents,
         jobs,
         lang,
         t,
         onAgentChange: setChatAgentId,
-        onClose: () => setChatAgentId(''),
+        onClose: () => {
+          visible.current = { agentId: '', session: '' };
+          setChatAgentId('');
+        },
         refreshState,
       });
     }
@@ -2849,7 +3551,9 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
                 'span',
                 { className: 'dk-summary-item' },
                 h('span', { className: allConnected ? 'dk-dot dk-dot-ok' : 'dk-dot', 'aria-hidden': true }),
-                `${verifiedCount}/${agents.length} ${t('statusConnected')}`,
+                agents.every((agent) => !agent.connection || agent.connection.status === 'unverified')
+                  ? t('statusUnverified')
+                  : `${verifiedCount}/${agents.length} ${t('statusConnected')}`,
               ),
               pendingApprovals.length
                 ? h(
@@ -2908,6 +3612,17 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
           ),
         ),
         error ? h('div', { className: 'dk-errbox', role: 'alert' }, error) : null,
+        alerts
+          .filter((job) => activity.unread.has(job.id))
+          .map((job) =>
+            h(
+              'button',
+              { key: job.id, className: 'dk-btn dk-btn-sm', type: 'button', onClick: () => openJob(job) },
+              job.agentId,
+              ' · ',
+              t(job.status === 'failed' ? 'chatFailed' : 'done'),
+            ),
+          ),
         // Active Approvals & Running Jobs — only shown when something actually needs attention
         runningJobs.length > 0
           ? h(
@@ -3152,9 +3867,13 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
                           h(
                             'div',
                             { className: 'dk-mono', style: { fontWeight: 500 } },
-                            `${agent.connection.failedStep ?? 'check'}: ${agent.connection.error}`,
+                            connectionError(agent.connection.error, t),
                           ),
-                          agent.connection.hint ? h('div', { className: 'dk-muted' }, agent.connection.hint) : null,
+                          h(
+                            'button',
+                            { type: 'button', className: 'dk-btn dk-btn-sm', onClick: () => openEditForm(agent) },
+                            t('editAgent'),
+                          ),
                         )
                       : null,
                     isOpen && steps
@@ -3169,7 +3888,7 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
                                 className: `dk-diag-step dk-mono ${step.ok ? 'dk-diag-ok' : 'dk-diag-err'}`,
                               },
                               step.ok ? icons.check(12) : icons.alert(12),
-                              step.name,
+                              t(step.name),
                             ),
                             h('span', { key: `d-${step.name}`, className: 'dk-diag-detail dk-mono' }, step.detail),
                             step.hint
@@ -3250,11 +3969,12 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
         form
           ? h(
               'div',
-              { className: 'dk-modal-bg', onClick: () => setForm(null) },
+              { className: 'dk-modal-bg', onClick: closeForm },
               h(
                 'div',
                 {
                   className: 'dk-modal',
+                  'aria-busy': saving,
                   role: 'dialog',
                   'aria-modal': true,
                   'aria-labelledby': 'dk-agent-dialog-title',
@@ -3274,251 +3994,291 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
                       type: 'button',
                       className: 'dk-btn dk-btn-sm dk-btn-ghost',
                       'aria-label': t('closeBtn'),
-                      onClick: () => setForm(null),
+                      disabled: saving,
+                      onClick: closeForm,
                     },
                     icons.close(15),
                   ),
                 ),
                 h(
-                  'div',
-                  { className: 'dk-field-row' },
-                  h(
-                    'label',
-                    { className: 'dk-field' },
-                    h('span', null, t('fieldId')),
-                    h('input', {
-                      className: 'dk-input dk-mono',
-                      disabled: form.editing,
-                      placeholder: 'hermes-gpu',
-                      value: form.id,
-                      onInput: (e: { target: { value: string } }) =>
-                        setForm((cur) => (cur ? { ...cur, id: e.target.value } : null)),
-                    }),
-                  ),
-                  h(
-                    'label',
-                    { className: 'dk-field' },
-                    h('span', null, t('fieldKind')),
-                    h(
-                      'select',
-                      {
-                        className: 'dk-input',
-                        value: form.kind,
-                        onChange: (e: { target: { value: string } }) => {
-                          const nextKind = e.target.value as AgentFormState['kind'];
-                          setForm((cur) =>
-                            cur
-                              ? {
-                                  ...cur,
-                                  kind: nextKind,
-                                  port: cur.port === defaultPortForKind(cur.kind) ? '' : cur.port,
-                                  encryptedOverlay: false,
-                                }
-                              : null,
-                          );
-                        },
-                      },
-                      h('option', { value: 'paseo' }, 'Paseo'),
-                      h('option', { value: 'dsh' }, 'Remote DSH'),
-                    ),
-                  ),
-                ),
-                h(
-                  'div',
-                  { className: 'dk-field-row' },
-                  h(
-                    'label',
-                    { className: 'dk-field' },
-                    h('span', null, t('fieldTransport')),
-                    h(
-                      'select',
-                      {
-                        className: 'dk-input',
-                        value: form.transport,
-                        onChange: (e: { target: { value: string } }) =>
-                          setForm((cur) =>
-                            cur
-                              ? {
-                                  ...cur,
-                                  transport: e.target.value as AgentFormState['transport'],
-                                  paseoProvider: '',
-                                  encryptedOverlay: false,
-                                }
-                              : null,
-                          ),
-                      },
-                      h('option', { value: 'direct' }, t('transportDirectOpt')),
-                      h('option', { value: 'local' }, t('transportLocalOpt')),
-                    ),
-                  ),
-                  form.transport === 'local'
+                  'fieldset',
+                  { disabled: saving, className: 'dk-fields', onInput: () => setFormError('') },
+                  form.transport === 'direct'
                     ? h(
-                        'label',
-                        { className: 'dk-field' },
-                        h('span', null, t('fieldPort')),
-                        h('input', {
-                          className: 'dk-input dk-mono',
-                          type: 'number',
-                          placeholder: defaultPortForKind(form.kind),
-                          value: form.port,
-                          onInput: (e: { target: { value: string } }) =>
-                            setForm((cur) =>
-                              cur ? { ...cur, port: e.target.value, paseoProvider: '', encryptedOverlay: false } : null,
-                            ),
-                        }),
+                        'div',
+                        { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+                        h('div', { className: 'dk-muted' }, t('addressHint')),
+                        h(
+                          'label',
+                          { className: 'dk-field' },
+                          h('span', null, t('fieldEndpoint')),
+                          h('input', {
+                            className: 'dk-input dk-mono',
+                            placeholder: 'https://my-vm.tailnet.ts.net',
+                            value: form.endpoint,
+                            autoComplete: 'off',
+                            spellCheck: false,
+                            onInput: (e: { target: { value: string } }) =>
+                              setForm((cur) => (cur ? withEndpoint(cur, e.target.value) : null)),
+                          }),
+                        ),
                       )
-                    : h('div', null),
-                ),
-                form.transport === 'direct'
-                  ? h(
-                      'div',
-                      { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
-                      h('div', { className: 'dk-infobox' }, t('directSetupTip')),
-                      h(
+                    : h(
                         'label',
                         { className: 'dk-field' },
-                        h('span', null, t('fieldEndpoint')),
+                        h('span', null, t('fieldHost')),
                         h('input', {
                           className: 'dk-input dk-mono',
-                          placeholder: 'https://my-vm.tailnet.ts.net',
-                          value: form.endpoint,
+                          placeholder: '127.0.0.1',
+                          value: form.host,
                           onInput: (e: { target: { value: string } }) =>
                             setForm((cur) =>
                               cur
-                                ? { ...cur, endpoint: e.target.value, paseoProvider: '', encryptedOverlay: false }
+                                ? {
+                                    ...cur,
+                                    host: e.target.value,
+                                    token: '',
+                                    paseoProvider: '',
+                                    encryptedOverlay: false,
+                                  }
                                 : null,
                             ),
                         }),
                       ),
-                    )
-                  : h(
+                  h(
+                    'div',
+                    { className: 'dk-field-row' },
+                    h(
                       'label',
                       { className: 'dk-field' },
-                      h('span', null, t('fieldHost')),
+                      h('span', null, t('fieldId')),
                       h('input', {
                         className: 'dk-input dk-mono',
-                        placeholder: '127.0.0.1',
-                        value: form.host,
+                        disabled: form.editing,
+                        placeholder: 'hermes-gpu',
+                        value: form.id,
                         onInput: (e: { target: { value: string } }) =>
-                          setForm((cur) =>
-                            cur ? { ...cur, host: e.target.value, paseoProvider: '', encryptedOverlay: false } : null,
-                          ),
+                          setForm((cur) => (cur ? { ...cur, id: e.target.value, manualId: true } : null)),
                       }),
                     ),
-                form.kind === 'paseo'
-                  ? h(
-                      'div',
+                    h(
+                      'label',
                       { className: 'dk-field' },
-                      h('label', { htmlFor: 'dk-paseo-provider' }, t('fieldPaseoProvider')),
+                      h('span', null, t('fieldKind')),
                       h(
+                        'select',
+                        {
+                          className: 'dk-input',
+                          value: form.kind,
+                          onChange: (e: { target: { value: string } }) => {
+                            const nextKind = e.target.value as AgentFormState['kind'];
+                            setForm((cur) =>
+                              cur
+                                ? {
+                                    ...cur,
+                                    kind: nextKind,
+                                    manualKind: true,
+                                    token: '',
+                                    paseoProvider: '',
+                                    port: cur.port === defaultPortForKind(cur.kind) ? '' : cur.port,
+                                    encryptedOverlay: false,
+                                  }
+                                : null,
+                            );
+                          },
+                        },
+                        h('option', { value: 'paseo' }, 'Paseo'),
+                        h('option', { value: 'dsh' }, 'Remote DSH'),
+                      ),
+                    ),
+                  ),
+                  h(
+                    'label',
+                    { className: 'dk-field' },
+                    h('span', null, t(form.kind === 'paseo' ? 'fieldPaseoPassword' : 'fieldToken')),
+                    h('input', {
+                      className: 'dk-input dk-mono',
+                      type: 'password',
+                      autoComplete: 'new-password',
+                      disabled: form.clearToken,
+                      placeholder: form.editing ? t('fieldTokenKeep') : '••••••••',
+                      value: form.token,
+                      onInput: (e: { target: { value: string } }) =>
+                        setForm((cur) => (cur ? { ...cur, token: e.target.value } : null)),
+                    }),
+                  ),
+                  form.editing && form.hasToken
+                    ? h(
+                        'label',
+                        { style: { display: 'flex', alignItems: 'center', gap: '7px', fontSize: '12px' } },
+                        h('input', {
+                          type: 'checkbox',
+                          checked: form.clearToken,
+                          onChange: (e: { target: { checked: boolean } }) =>
+                            setForm((cur) =>
+                              cur
+                                ? {
+                                    ...cur,
+                                    clearToken: Boolean(e.target.checked),
+                                    token: e.target.checked ? '' : cur.token,
+                                  }
+                                : null,
+                            ),
+                        }),
+                        h('span', null, t('fieldClearToken')),
+                      )
+                    : null,
+                  form.kind === 'paseo'
+                    ? h(
                         'div',
-                        { className: 'dk-field-row' },
+                        { className: 'dk-field' },
+                        h('label', { htmlFor: 'dk-paseo-provider' }, t('fieldPaseoProvider')),
+                        h(
+                          'div',
+                          { className: 'dk-field-row' },
+                          h(
+                            'select',
+                            {
+                              id: 'dk-paseo-provider',
+                              className: 'dk-input',
+                              value: form.paseoProvider,
+                              onChange: (e: { target: { value: string } }) =>
+                                setForm((cur) => (cur ? { ...cur, paseoProvider: e.target.value } : null)),
+                            },
+                            h('option', { value: '' }, t('choosePaseoProvider')),
+                            form.paseoProvider &&
+                              !visibleCatalog?.providers?.some((provider) => provider.id === form.paseoProvider)
+                              ? h('option', { value: form.paseoProvider }, form.paseoProvider)
+                              : null,
+                            ...(visibleCatalog?.providers ?? []).map((provider) =>
+                              h('option', { key: provider.id, value: provider.id }, provider.label),
+                            ),
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dk-btn',
+                              disabled:
+                                (form.transport === 'direct' && !form.endpoint.trim()) ||
+                                Boolean(visibleCatalog && !visibleCatalog.providers && !visibleCatalog.error),
+                              onClick: () => void loadPaseoProviders(),
+                            },
+                            t(
+                              visibleCatalog && !visibleCatalog.providers && !visibleCatalog.error
+                                ? 'loadingPaseoProviders'
+                                : 'loadPaseoProviders',
+                            ),
+                          ),
+                        ),
+                        visibleCatalog?.error
+                          ? h('span', { role: 'alert' }, visibleCatalog.error)
+                          : visibleCatalog?.providers?.length === 0
+                            ? h('span', { role: 'status' }, t('noPaseoProviders'))
+                            : null,
+                      )
+                    : null,
+                  showEncryptedOverlay
+                    ? h(
+                        'label',
+                        { style: { display: 'flex', alignItems: 'center', gap: '7px', fontSize: '12px' } },
+                        h('input', {
+                          type: 'checkbox',
+                          checked: form.encryptedOverlay,
+                          onChange: (e: { target: { checked: boolean } }) =>
+                            setForm((cur) => (cur ? { ...cur, encryptedOverlay: e.target.checked } : null)),
+                        }),
+                        h('span', null, t('fieldEncryptedOverlay')),
+                      )
+                    : null,
+                  h(
+                    'details',
+                    {
+                      className: 'dk-advanced',
+                      open: form.transport === 'local' || form.kind === 'paseo' || Boolean(form.model),
+                    },
+                    h('summary', null, t('advanced')),
+                    h(
+                      'div',
+                      { className: 'dk-field-row' },
+                      h(
+                        'label',
+                        { className: 'dk-field' },
+                        h('span', null, t('fieldTransport')),
                         h(
                           'select',
                           {
-                            id: 'dk-paseo-provider',
                             className: 'dk-input',
-                            value: form.paseoProvider,
+                            value: form.transport,
                             onChange: (e: { target: { value: string } }) =>
-                              setForm((cur) => (cur ? { ...cur, paseoProvider: e.target.value } : null)),
+                              setForm((cur) =>
+                                cur
+                                  ? {
+                                      ...cur,
+                                      transport: e.target.value as AgentFormState['transport'],
+                                      token: '',
+                                      paseoProvider: '',
+                                      encryptedOverlay: false,
+                                    }
+                                  : null,
+                              ),
                           },
-                          h('option', { value: '' }, t('choosePaseoProvider')),
-                          form.paseoProvider &&
-                            !visibleCatalog?.providers?.some((provider) => provider.id === form.paseoProvider)
-                            ? h('option', { value: form.paseoProvider }, form.paseoProvider)
-                            : null,
-                          ...(visibleCatalog?.providers ?? []).map((provider) =>
-                            h('option', { key: provider.id, value: provider.id }, provider.label),
-                          ),
-                        ),
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dk-btn',
-                            disabled:
-                              (form.transport === 'direct' && !form.endpoint.trim()) ||
-                              Boolean(visibleCatalog && !visibleCatalog.providers && !visibleCatalog.error),
-                            onClick: () => void loadPaseoProviders(),
-                          },
-                          t(
-                            visibleCatalog && !visibleCatalog.providers && !visibleCatalog.error
-                              ? 'loadingPaseoProviders'
-                              : 'loadPaseoProviders',
-                          ),
+                          h('option', { value: 'direct' }, t('transportDirectOpt')),
+                          h('option', { value: 'local' }, t('transportLocalOpt')),
                         ),
                       ),
-                      visibleCatalog?.error
-                        ? h('span', { role: 'alert' }, visibleCatalog.error)
-                        : visibleCatalog?.providers?.length === 0
-                          ? h('span', { role: 'status' }, t('noPaseoProviders'))
-                          : null,
-                    )
-                  : null,
-                showEncryptedOverlay
-                  ? h(
+                      form.transport === 'local'
+                        ? h(
+                            'label',
+                            { className: 'dk-field' },
+                            h('span', null, t('fieldPort')),
+                            h('input', {
+                              className: 'dk-input dk-mono',
+                              type: 'number',
+                              placeholder: defaultPortForKind(form.kind),
+                              value: form.port,
+                              onInput: (e: { target: { value: string } }) =>
+                                setForm((cur) =>
+                                  cur
+                                    ? {
+                                        ...cur,
+                                        port: e.target.value,
+                                        token: '',
+                                        paseoProvider: '',
+                                        encryptedOverlay: false,
+                                      }
+                                    : null,
+                                ),
+                            }),
+                          )
+                        : h('div', null),
+                    ),
+                    h(
                       'label',
-                      { style: { display: 'flex', alignItems: 'center', gap: '7px', fontSize: '12px' } },
+                      { className: 'dk-field' },
+                      h('span', null, t(form.kind === 'paseo' ? 'fieldPaseoCwd' : 'fieldModel')),
                       h('input', {
-                        type: 'checkbox',
-                        checked: form.encryptedOverlay,
-                        onChange: (e: { target: { checked: boolean } }) =>
-                          setForm((cur) => (cur ? { ...cur, encryptedOverlay: e.target.checked } : null)),
+                        className: 'dk-input dk-mono',
+                        value: form.kind === 'paseo' ? form.dshCwd : form.model,
+                        onInput: (e: { target: { value: string } }) =>
+                          setForm((cur) => {
+                            if (!cur) return null;
+                            return cur.kind === 'paseo'
+                              ? { ...cur, dshCwd: e.target.value }
+                              : { ...cur, model: e.target.value };
+                          }),
                       }),
-                      h('span', null, t('fieldEncryptedOverlay')),
-                    )
-                  : null,
-                h(
-                  'label',
-                  { className: 'dk-field' },
-                  h('span', null, t(form.kind === 'paseo' ? 'fieldPaseoPassword' : 'fieldToken')),
-                  h('input', {
-                    className: 'dk-input dk-mono',
-                    type: 'password',
-                    disabled: form.clearToken,
-                    placeholder: form.editing ? t('fieldTokenKeep') : '••••••••',
-                    value: form.token,
-                    onInput: (e: { target: { value: string } }) =>
-                      setForm((cur) => (cur ? { ...cur, token: e.target.value } : null)),
-                  }),
+                    ),
+                  ),
                 ),
-                form.editing && form.hasToken
+                formError ? h('div', { role: 'alert', className: 'dk-errbox' }, formError) : null,
+                saving
                   ? h(
-                      'label',
-                      { style: { display: 'flex', alignItems: 'center', gap: '7px', fontSize: '12px' } },
-                      h('input', {
-                        type: 'checkbox',
-                        checked: form.clearToken,
-                        onChange: (e: { target: { checked: boolean } }) =>
-                          setForm((cur) =>
-                            cur
-                              ? {
-                                  ...cur,
-                                  clearToken: Boolean(e.target.checked),
-                                  token: e.target.checked ? '' : cur.token,
-                                }
-                              : null,
-                          ),
-                      }),
-                      h('span', null, t('fieldClearToken')),
+                      'div',
+                      { role: 'status', className: 'dk-muted' },
+                      checkingDoctor ? t('checkProgress') : t('savingAgent'),
                     )
                   : null,
-                h(
-                  'label',
-                  { className: 'dk-field' },
-                  h('span', null, t(form.kind === 'paseo' ? 'fieldPaseoCwd' : 'fieldModel')),
-                  h('input', {
-                    className: 'dk-input dk-mono',
-                    value: form.kind === 'paseo' ? form.dshCwd : form.model,
-                    onInput: (e: { target: { value: string } }) =>
-                      setForm((cur) => {
-                        if (!cur) return null;
-                        return cur.kind === 'paseo'
-                          ? { ...cur, dshCwd: e.target.value }
-                          : { ...cur, model: e.target.value };
-                      }),
-                  }),
-                ),
                 h(
                   'div',
                   { className: 'dk-modal-foot' },
@@ -3528,7 +4288,7 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
                       type: 'button',
                       className: 'dk-btn',
                       disabled: saving,
-                      onClick: () => setForm(null),
+                      onClick: closeForm,
                     },
                     t('cancelBtn'),
                   ),
@@ -3537,10 +4297,15 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
                     {
                       type: 'button',
                       className: 'dk-btn dk-btn-primary',
-                      disabled: saving || (form.kind === 'paseo' && (!form.paseoProvider || !form.dshCwd.trim())),
+                      disabled:
+                        saving ||
+                        !form.id.trim() ||
+                        (form.transport === 'direct' && !form.endpoint.trim()) ||
+                        (form.kind === 'paseo' && (!form.paseoProvider || !form.dshCwd.trim())),
                       onClick: () => void saveAgentForm(),
                     },
-                    saving ? t('savingAgent') : t('saveAgent'),
+                    saving ? icons.refresh(true, 14) : null,
+                    saving ? t(checkingDoctor ? 'checking' : 'savingAgent') : t('connect'),
                   ),
                 ),
               ),
@@ -3551,10 +4316,48 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
   };
 }
 
-function makeIcon(React: ReactModule) {
+function makeIcon(React: ReactModule, ctx: ClientContext, activity: ActivityFeed, t: Translate) {
   return function KnotIcon(props: Record<string, unknown>) {
+    const [badge, setBadge] = React.useState('');
+    const [count, setCount] = React.useState(0);
+    const [popup, setPopup] = React.useState<Activity | null>(null);
+    React.useEffect(() => {
+      if (props.active) {
+        setBadge('');
+        setCount(0);
+        setPopup(null);
+        return;
+      }
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout>;
+      let hide: ReturnType<typeof setTimeout>;
+      const poll = async () => {
+        try {
+          const items = await apiPost<Activity[]>(ctx, '/api/dsh-knot/activity', {}, 10_000, controller.signal);
+          if (controller.signal.aborted) return;
+          const previous = new Set(activity.unread);
+          setBadge(activity.update(items));
+          setCount(activity.unread.size);
+          const newest = items.find((item) => activity.unread.has(item.id) && !previous.has(item.id));
+          if (newest) {
+            setPopup(newest);
+            clearTimeout(hide);
+            hide = setTimeout(() => setPopup(null), 4500);
+          }
+        } catch {
+          // Sidebar notifications are best effort. The panel reports connection errors.
+        }
+        if (!controller.signal.aborted) timer = setTimeout(poll, 5000);
+      };
+      void poll();
+      return () => {
+        controller.abort();
+        clearTimeout(timer);
+        clearTimeout(hide);
+      };
+    }, [props.active]);
     const size = typeof props.size === 'number' ? props.size : 16;
-    return React.createElement(
+    const icon = React.createElement(
       'svg',
       {
         xmlns: 'http://www.w3.org/2000/svg',
@@ -3571,6 +4374,39 @@ function makeIcon(React: ReactModule) {
         strokeWidth: '1.75',
         strokeLinecap: 'round',
       }),
+      badge ? React.createElement('title', null, t(badge)) : null,
+      badge
+        ? React.createElement('circle', {
+            cx: 19,
+            cy: 5,
+            r: 5,
+            fill:
+              badge === 'chatFailed'
+                ? '#dc2626'
+                : badge === 'review'
+                  ? '#e58b14'
+                  : badge === 'done'
+                    ? '#16a34a'
+                    : '#3981e4',
+            stroke: 'white',
+            strokeWidth: 1.5,
+          })
+        : null,
+    );
+    return React.createElement(
+      'span',
+      { className: 'dk-host-icon' },
+      icon,
+      count ? React.createElement('span', { className: 'dk-host-count', 'aria-label': t('unread') }, count) : null,
+      popup
+        ? React.createElement(
+            'span',
+            { className: 'dk-host-popup', role: 'status', onClick: () => activity.select(popup.id) },
+            t('title'),
+            ' · ',
+            t(popup.status === 'failed' ? 'chatFailed' : 'done'),
+          )
+        : null,
     );
   };
 }
@@ -3586,8 +4422,9 @@ export function apply(ctx: ClientContext): void {
   ctx.effect?.(() => locale?.register?.(NS, DICTS), 'dsh-knot: locale');
   const t = locale?.bind?.(NS) ?? ((key: string) => DICTS['zh-CN']?.[key] ?? key);
   const primitives = require('@deepseek-ai/dsh-client-ui-primitives') as ChatPrimitives;
-  const Dashboard = makeDashboard(React, ctx, primitives);
-  const Icon = makeIcon(React);
+  const activity = makeActivity();
+  const Dashboard = makeDashboard(React, ctx, primitives, activity);
+  const Icon = makeIcon(React, ctx, activity, t);
 
   ctx.effect?.(
     () =>

@@ -35,7 +35,7 @@
   },
   "engines": {
     "node": ">=22.13.0",
-    "dsh": ">=0.2.2-rc.4 <0.3.0-0"
+    "dsh": "*"
   },
   "keywords": [
     "dsh",
@@ -76,8 +76,8 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.1.0 <5",
-    "@deepseek-ai/dsh-client-ui-primitives": ">=0.2.2-rc.4 <0.3.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.4 <0.3.0-0",
+    "@deepseek-ai/dsh-client-ui-primitives": "*",
+    "@deepseek-ai/dsh-tools": "*",
     "@deepseek-ai/schemastery": ">=3.18.2 <4",
     "react": "^18.3.1"
   },
