@@ -51,7 +51,7 @@ No tools are enabled for the test task. Containers use AliDNS (`223.5.5.5`) and 
 
 If `OPENAI_BASE_URL` points to `127.0.0.1` or `localhost`, the generated container configuration rewrites the host to `host.docker.internal`. On Linux, Compose maps that name through `host-gateway`.
 
-Hermes starts its profile gateway inside the Compose container. Paseo launches Hermes ACP under the same user and profile. For OpenClaw, Paseo probes the provider from the configured working directory and refreshes that catalog after test-device approval.
+Compose waits for s6 to write the default Hermes gateway status file before the harness installs the test configuration and runs `hermes gateway ensure`. Paseo launches Hermes ACP under the same user and profile. For OpenClaw, Paseo probes the provider from the configured working directory and refreshes that catalog after test-device approval.
 
 ## OpenClaw device approval
 

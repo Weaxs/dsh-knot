@@ -45,9 +45,15 @@ When loaded in `dsh web`, **dsh-knot** registers the **Remote Agents / 远端助
   <img src="docs/assets/dashboard-preview.svg" alt="DSH Knot Web UI inside DeepSeek Harness" width="100%" />
 </p>
 
-- **Approve or cancel in one click**: Remote approval prompts and active background jobs appear at the top of the panel.
+- **Resume a conversation** by opening Remote Agents. Knot remembers the last agent and session in this tab while the agent configuration revision is unchanged. Select another agent to expand its conversations. Use the panel button to hide or show the list.
+- **Keep your place** when switching conversations. Unsent drafts and scroll positions stay in memory for up to 100 recent conversations. Scroll up to pause automatic scrolling, then choose **New messages** to jump to the latest reply.
+- **Organize conversations** with the **•••** button on a session row. Rename or pin conversations in this tab, or copy the remote session ID. Names and pins are tied to the connection revision and leave the remote session unchanged.
+- **Send and retry**. The message appears immediately. If the host does not acknowledge it, retry the unchanged message to reuse its submission ID. The host deduplicates retries while it retains the job.
+- **Follow background work** from the sidebar icon. Blue means work is running, amber means approval is needed, green means a result is ready, and red indicates failure. While the icon is mounted outside the panel, it checks the local host every five seconds for job IDs and statuses only. Click a completion notification to open its conversation. The unread count remains after the notification disappears. Open Remote Agents to jump to a pending approval or unread result. Inside the panel, select a task to open its conversation. Approvals always require an explicit choice.
+- **Agent settings** holds connection management, diagnostics and read-only sharing.
 - **Inspect connections**: Run `knot_doctor` across all configured agents or expand per-agent gateway checks.
-- Click **Chat** on an assistant to open its conversation view. Expand **Thinking** or **Activity** when the agent reports reasoning or tool activity. Queue follow-up messages while a turn is running (queued turns execute in order after the current turn completes and can be removed before dispatch). Reopen a listed remote session to continue it. The panel displays turns observed by Knot. To display reasoning from OpenClaw, enable reasoning visibility for the session. [OpenClaw reasoning settings](https://docs.openclaw.ai/tools/thinking#reasoning-visibility-reasoning)
+- Expand **Thinking** or **Activity** when the agent reports reasoning or tool activity. Queue follow-up messages while a turn is running (queued turns execute in order after the current turn completes and can be removed before dispatch). Reopen a listed remote session to continue it. The panel displays turns observed by Knot. To display reasoning from OpenClaw, enable reasoning visibility for the session. [OpenClaw reasoning settings](https://docs.openclaw.ai/tools/thinking#reasoning-visibility-reasoning)
+- Drag the divider beside the conversation history to resize it, or focus it and use the arrow keys. Double-click to reset.
 - **Control local sharing**: Toggle which local dsh sessions are visible over the separate read-only MCP listener.
 
 ---
@@ -65,6 +71,8 @@ See [docs/DESIGN.md](docs/DESIGN.md) for protocol contracts, event normalization
 ## Install
 
 Both npm package names ship identical builds: **`@weaxs/dsh-knot`** and **`dsh-knot`**.
+
+Knot accepts all dsh versions, including prereleases. It still requires the host APIs it uses, such as `defineTool` and the Web client slots.
 
 ### From npm inside DeepSeek Harness
 
@@ -90,10 +98,10 @@ Then add the absolute repository directory through **Plugins → Add plugin** an
 > **Fastest path:** Prefer to let your server agent and local `dsh` agent handle installation, private networking, and verification automatically? Use the **[Connect a Remote Agent with Two Prompts](docs/TWO_PROMPT_SETUP.md)** guide — pick a network, copy Prompt 1 to the target host, and forward its handoff block with Prompt 2 to your local `dsh` agent.
 
 1. Open **Remote Agents / 远端助手** in the left sidebar of `dsh web`.
-2. Click **`+ Add Agent` / `+ 添加助手`**.
-3. Select **Paseo** or **Remote DSH** and enter the daemon or gateway address.
-4. For Paseo, enter a working directory and the daemon password if required, then click **Load providers** and select a provider. The directory must exist wherever the provider runs.
-5. Save the connection. The panel stores settings in `$DSH_KNOT_STATE_DIR/agents.json` when set, otherwise in `$DSH_HOME/knot/agents.json` (default `~/.dsh/knot/agents.json`). The file has `0600` permissions.
+2. The setup form opens automatically the first time. For another connection, open **Agent settings → Add Agent**.
+3. Paste the remote address. A dsh Web launch URL with a single `token` query parameter fills the masked token field and removes the query from the address. WebSocket URLs and port 6767 suggest Paseo. Check the suggested agent ID and protocol before connecting.
+4. For Paseo, enter a working directory under **Advanced settings** and the daemon password if required, then click **Load providers**. Knot selects a sole provider automatically. The directory must exist wherever the provider runs.
+5. Click **Connect and chat**. Knot saves the connection and opens chat after a successful check. The form shows progress during the check. If it fails, correct the saved connection in the same form and try again. The panel stores settings in `$DSH_KNOT_STATE_DIR/agents.json` when set, otherwise in `$DSH_HOME/knot/agents.json` (default `~/.dsh/knot/agents.json`). The file has `0600` permissions.
 
 Saved entries for the retired direct Hermes, OpenClaw, and ACP kinds are skipped and dropped on the next state write. Recreate them as Paseo connections. Keep a copy of the original state file if you need to roll back to a version that uses the old connection kinds.
 

@@ -15,7 +15,9 @@ services:
     volumes:
       - ./generated/hermes-config.yaml:/tmp/knot-hermes-config.yaml:ro
     healthcheck:
-      test: ["CMD", "test", "-x", "/opt/hermes/.venv/bin/hermes"]
+      # The CLI exists before s6 supervises the stopped gateway that "gateway ensure" starts.
+      test: ["CMD", "test", "-s", "/run/hermes-service/gateway-default/supervise/status"]
+      start_period: 5m
       interval: 5s
       timeout: 10s
       retries: 24

@@ -156,6 +156,10 @@ describe('web UI host routes & schemastery Config', () => {
     ]);
     try {
       const state = await post(WEB_ROUTES.state);
+      const activity = await post(WEB_ROUTES.activity);
+      expect(activity.value).toContainEqual({ id: 'recent-0', status: 'completed', approval: false });
+      expect(JSON.stringify(activity)).not.toContain('finished');
+      expect(JSON.stringify(activity)).not.toContain('remote-1');
       expect(state.value.jobs).toHaveLength(50);
       expect(state.value.jobs[0]).toEqual(olderStop);
       expect(state.value.jobs).not.toContainEqual(expect.objectContaining({ id: 'released-stop' }));
@@ -1244,6 +1248,8 @@ describe('web UI host routes & schemastery Config', () => {
     };
     let localJob: typeof currentJob | undefined;
     let localJobSubmitted = false;
+    const submissionIds: unknown[] = [];
+    let delayedAsk: Promise<void> | undefined;
     let fixtureAgentKind: AgentConfig['kind'] = 'dsh';
     let localReleaseRequests = 0;
     let confirmedStopJobReads = 0;
@@ -1283,12 +1289,15 @@ describe('web UI host routes & schemastery Config', () => {
     let dispose: (() => Promise<void>) | undefined;
     try {
       let renderMain: (() => unknown) | undefined;
+      let renderIcon: ((props: { active: boolean }) => unknown) | undefined;
+      let activityStatus = 'running';
       const root = new Context();
       (root as any).provide('slots');
       (root as any).provide('connection');
       (root as any).set('connection', {
         async fetch(path: string, init?: RequestInit) {
           const ok = (value: unknown) => ({ ok: true, status: 200, json: async () => ({ ok: true, value }) });
+          if (path === WEB_ROUTES.activity) return ok([{ id: 'prior-task', status: activityStatus, approval: false }]);
           if (path === WEB_ROUTES.state) {
             return ok({
               version: '0.2.1',
@@ -1339,6 +1348,11 @@ describe('web UI host routes & schemastery Config', () => {
             expect(body.sessionId).toBe(localJob?.sessionId);
             expect(body.message).toBe(localJob?.prompt);
             expect(body.queue).toBe(body.sessionId ? true : undefined);
+            submissionIds.push(body.clientMessageId);
+            if (delayedAsk) {
+              await delayedAsk;
+              return Response.json({ ok: false, error: 'Connection interrupted' }, { status: 503 });
+            }
             localJobSubmitted = true;
             return ok(localJob);
           }
@@ -1373,6 +1387,7 @@ describe('web UI host routes & schemastery Config', () => {
         },
         register(meta: Record<string, unknown>, render: () => unknown) {
           if (meta.name === 'main') renderMain = render;
+          if (meta.name === 'sidebar.panellist') renderIcon = render;
           return () => {};
         },
       });
@@ -1400,8 +1415,39 @@ describe('web UI host routes & schemastery Config', () => {
         return ownTree;
       };
 
+      const renderBadge = async (active: boolean) => {
+        const render = () => renderNode(renderIcon!({ active }), 'icon');
+        render();
+        while (pendingEffects.length) pendingEffects.shift()!();
+        await new Promise((r) => setTimeout(r, 0));
+        return collectText(render()).join('');
+      };
+      expect(await renderBadge(false)).toBe('运行中');
+      expect(await renderBadge(true)).toBe('');
+      activityStatus = 'completed';
+      expect(await renderBadge(false)).toContain('1远端助手 · 已完成');
+      await renderBadge(true);
+
       // Case A: While the job is running and history still ends on the previous turn,
       // live activity (prompt, thought, commentary, tool) stays visible.
+      settledJobs.push({
+        ...currentJob,
+        id: 'prior-task',
+        status: 'completed',
+        createdAt: 1000,
+        updatedAt: 1500,
+        text: 'older reply',
+        prompt: 'older prompt',
+      });
+      const firstChat = await flush();
+      settledJobs.pop();
+      expect(findButton(firstChat, 'Live session')?.props['aria-current']).toBe('true');
+      const toggle = findNode(firstChat, (node) => node.props['aria-label'] === '收起会话列表')!;
+      (toggle.props.onClick as () => void)();
+      const collapsed = await flush();
+      expect(findNode(collapsed, (node) => node.props.className === 'dk-root dk-chat-page dk-collapsed')).toBeDefined();
+      (findNode(collapsed, (node) => node.props['aria-label'] === '展开会话列表')!.props.onClick as () => void)();
+      (findButton(firstChat, '助手设置')!.props.onClick as () => void)();
       let dashboard = await flush();
       (findButton(dashboard, '添加助手')!.props.onClick as () => void)();
       const withDialog = await flush();
@@ -1434,9 +1480,16 @@ describe('web UI host routes & schemastery Config', () => {
       expect(overlayInput(await flush())?.props.checked).toBe(true);
       enterEndpoint('http://192.0.2.5:8642');
       expect(overlayInput(await flush())?.props.checked).toBe(false);
-      enterEndpoint('https://my-vm.tailnet.ts.net');
+      enterEndpoint('http://localhost:18790/?token=example-token');
+      const pasted = await flush();
+      expect(findNode(pasted, (node) => node.props.type === 'password')?.props.value).toBe('example-token');
+      expect(findNode(pasted, (node) => node.props.placeholder === 'https://my-vm.tailnet.ts.net')?.props.value).toBe(
+        'http://localhost:18790/',
+      );
+      enterEndpoint('wss://my-vm.tailnet.ts.net');
       const readyForm = await flush();
       expect(overlayInput(readyForm)).toBeUndefined();
+      expect(findNode(readyForm, (node) => node.props.type === 'password')?.props.value).toBe('');
       (findButton(readyForm, '读取 provider')!.props.onClick as () => void)();
       const providerForm = await flush();
       expect(findNode(providerForm, (node) => node.type === 'option' && node.props.value === 'hermes')).toBeDefined();
@@ -1447,6 +1500,23 @@ describe('web UI host routes & schemastery Config', () => {
       expect(chatBtn).toBeDefined();
       (chatBtn!.props.onClick as () => void)();
       const opened = await flush();
+      const divider = findNode(opened, (node) => node.props.role === 'separator')!;
+      const setProperty = vi.fn();
+      const currentTarget = {
+        parentElement: { style: { setProperty }, getBoundingClientRect: () => ({ left: 280 }) },
+        hasPointerCapture: (id: number) => id === 1,
+        setAttribute: vi.fn(),
+      };
+      const move = (pointerId: number, clientX: number) =>
+        (divider.props.onPointerMove as (event: unknown) => void)({ currentTarget, pointerId, clientX });
+      move(2, 610);
+      expect(setProperty).not.toHaveBeenCalled();
+      move(1, 610);
+      expect(setProperty).toHaveBeenLastCalledWith('--dk-history-width', '330px');
+      move(1, 2000);
+      expect(setProperty).toHaveBeenLastCalledWith('--dk-history-width', '420px');
+      (divider.props.onDoubleClick as (event: unknown) => void)({ currentTarget });
+      expect(setProperty).toHaveBeenLastCalledWith('--dk-history-width', '256px');
       const sessionBtn = findButton(opened, 'Live session');
       expect(sessionBtn).toBeDefined();
       (sessionBtn!.props.onClick as () => void)();
@@ -1779,7 +1849,28 @@ describe('web UI host routes & schemastery Config', () => {
         text: 'retained local reply',
         timeline: [{ kind: 'thought', text: 'remaining activity' }],
       };
-      const ownTree = await submit(failedRunTree, localJob.prompt);
+      let finishAsk!: () => void;
+      delayedAsk = new Promise((resolve) => {
+        finishAsk = resolve;
+      });
+      const composer = (tree: unknown) => findNode(tree, (node) => node.type === 'textarea')!;
+      (composer(failedRunTree).props.onInput as (e: unknown) => void)({ target: { value: localJob.prompt } });
+      const sendForm = findNode(await flush(), (node) => node.props.className === 'dk-chat-form')!;
+      const submitForm = () => (sendForm.props.onSubmit as (e: unknown) => void)({ preventDefault() {} });
+      submitForm();
+      submitForm();
+      const pending = await flush();
+      expect(composer(pending).props.value).toBe('');
+      expect(collectText(pending)).toContain(localJob.prompt);
+      expect(submissionIds).toHaveLength(1);
+      finishAsk();
+      delayedAsk = undefined;
+      const interrupted = await flush();
+      expect(composer(interrupted).props.value).toBe(localJob.prompt);
+      (findButton(interrupted, '重试发送')!.props.onClick as () => void)();
+      const ownTree = await flush();
+      expect(submissionIds).toEqual([expect.any(String), submissionIds[0]]);
+      expect(collectText(ownTree).filter((text) => text === localJob?.prompt)).toHaveLength(1);
       expect(collectText(ownTree)).toContain('retained local reply');
       expect(collectText(ownTree)).toContain('remaining activity');
 

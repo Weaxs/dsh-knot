@@ -22,6 +22,7 @@ interface ConnectionHostFace {
 }
 
 export const WEB_ROUTES = {
+  activity: '/api/dsh-knot/activity',
   state: '/api/dsh-knot/state',
   doctor: '/api/dsh-knot/doctor',
   ask: '/api/dsh-knot/ask',
@@ -79,10 +80,15 @@ function redactJob(manager: AgentManager, job: AgentJob): AgentJob {
   return result;
 }
 
-function listDashboardJobs(manager: AgentManager): AgentJob[] {
+function dashboardJobs(manager: AgentManager): AgentJob[] {
   const jobs = manager.listJobs({ currentOnly: true }).sort((a, b) => jobPriority(b) - jobPriority(a));
+  return jobs.filter((job, index) => index < 50 || jobPriority(job));
+}
+
+function listDashboardJobs(manager: AgentManager): AgentJob[] {
+  const jobs = dashboardJobs(manager);
   const recent = jobs.slice(0, 50).map((job) => redactJob(manager, job));
-  const overflow = jobs.slice(50).filter(jobPriority);
+  const overflow = jobs.slice(50);
   for (const { thought: _thought, timeline: _timeline, tools: _tools, ...job } of overflow) {
     recent.push(redact({ ...job, text: '' }));
   }
@@ -148,6 +154,19 @@ export function registerWebRoutes(
       });
       targetCtx.effect(() => dispose);
     };
+
+    register(WEB_ROUTES.activity, async () => {
+      const jobs = dashboardJobs(manager);
+      return jsonReply({
+        ok: true,
+        value: jobs.map(({ id, status, pendingApproval, remoteStop }) => ({
+          id,
+          status,
+          approval: status === 'running' && Boolean(pendingApproval),
+          remoteStop,
+        })),
+      });
+    });
 
     register(WEB_ROUTES.state, async (request) => {
       try {
