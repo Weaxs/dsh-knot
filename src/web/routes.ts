@@ -1,14 +1,14 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { PaseoAdapter } from '../adapters/paseo.js';
 import { normalizeConfig, secret } from '../config.js';
-import { runDoctor } from '../doctor.js';
+import { GatewayCheckError, runDoctor } from '../doctor.js';
 import type { AgentManager } from '../manager.js';
 import type { McpServer } from '../mcp/server.js';
 import type { SessionControllerLike } from '../mcp/session-service.js';
 import { redact, redactTextSegments } from '../policy/redact.js';
 import { updateStoredState } from '../store.js';
 import type { AgentConfig, AgentJob } from '../types.js';
-import { VERSION } from '../version.js';
+import { createUpdateCheck, VERSION } from '../version.js';
 
 interface ConnectionHostFace {
   fetch?: {
@@ -36,6 +36,18 @@ export const WEB_ROUTES = {
   paseoProviders: '/api/dsh-knot/paseo-providers',
   agentDelete: '/api/dsh-knot/agent-delete',
 } as const;
+
+function sameGateway(existing: AgentConfig | undefined, candidate: AgentConfig): existing is AgentConfig {
+  return (
+    !!existing &&
+    existing.kind === candidate.kind &&
+    (existing.transport ?? 'direct') === candidate.transport &&
+    existing.host === candidate.host &&
+    existing.port === candidate.port &&
+    Boolean(existing.tls) === Boolean(candidate.tls) &&
+    existing.basePath === candidate.basePath
+  );
+}
 
 function jsonReply(value: unknown, status = 200): Response {
   return Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
@@ -145,6 +157,9 @@ export function registerWebRoutes(
         : (targetCtx as unknown as { connection?: ConnectionHostFace }).connection;
     if (typeof conn?.fetch?.register !== 'function') return;
 
+    const lifetime = new AbortController();
+    const readUpdate = createUpdateCheck(lifetime.signal);
+    targetCtx.effect(() => () => lifetime.abort());
     const register = (path: string, handler: (request: Request) => Promise<Response>) => {
       const dispose = conn.fetch!.register!({
         path,
@@ -196,6 +211,7 @@ export function registerWebRoutes(
           ok: true,
           value: {
             version: VERSION,
+            update: readUpdate(),
             agents: manager.list(),
             jobs: listDashboardJobs(manager),
             mcp: {
@@ -367,45 +383,55 @@ export function registerWebRoutes(
       }
     });
 
+    function savedPaseo(body: Record<string, unknown>) {
+      if (body.sourceId === undefined) return;
+      const source = typeof body.sourceId === 'string' ? manager.getConfig(body.sourceId) : undefined;
+      if (
+        source?.kind !== 'paseo' ||
+        typeof body.sourceRevision !== 'string' ||
+        !manager.matchesRevision(source.id, body.sourceRevision)
+      )
+        throw new Error('Refresh the saved Paseo connection and try again.');
+      return source;
+    }
+
     register(WEB_ROUTES.paseoProviders, async (request) => {
       let adapter: PaseoAdapter | undefined;
       try {
         const body = await parseBody(request);
         const cwd = typeof body.dshCwd === 'string' ? body.dshCwd.trim() || undefined : undefined;
         const existing = typeof body.id === 'string' ? manager.getConfig(body.id) : undefined;
-        const candidate = normalizeConfig({
-          agents: [
-            {
-              id: 'paseo-catalog',
-              kind: 'paseo',
-              transport: body.transport === 'local' ? 'local' : 'direct',
-              host:
-                typeof body.endpoint === 'string'
-                  ? body.endpoint
-                  : typeof body.host === 'string'
-                    ? body.host
-                    : undefined,
-              port: body.port === undefined || body.port === '' ? undefined : Number(body.port),
-              encryptedOverlay: body.encryptedOverlay === true,
-              paseoProvider: 'catalog',
-              dshCwd: cwd ?? '/',
-            },
-          ],
-        }).agents[0]!;
-        const sameEndpoint =
-          existing?.kind === 'paseo' &&
-          existing.host === candidate.host &&
-          existing.port === candidate.port &&
-          Boolean(existing.tls) === Boolean(candidate.tls) &&
-          existing.basePath === candidate.basePath;
-        const suppliedToken = typeof body.token === 'string' ? body.token.trim() : '';
-        if (body.clearToken === true) {
-          candidate.token = '';
-        } else if (suppliedToken || !sameEndpoint) {
-          candidate.token = suppliedToken;
-        } else {
-          candidate.token = secret(existing) ?? '';
-          candidate.encryptedOverlay = existing.encryptedOverlay;
+        const candidate =
+          savedPaseo(body) ??
+          normalizeConfig({
+            agents: [
+              {
+                id: 'paseo-catalog',
+                kind: 'paseo',
+                transport: body.transport === 'local' ? 'local' : 'direct',
+                host:
+                  typeof body.endpoint === 'string'
+                    ? body.endpoint
+                    : typeof body.host === 'string'
+                      ? body.host
+                      : undefined,
+                port: body.port === undefined || body.port === '' ? undefined : Number(body.port),
+                encryptedOverlay: body.encryptedOverlay === true,
+                paseoProvider: 'catalog',
+                dshCwd: cwd ?? '/',
+              },
+            ],
+          }).agents[0]!;
+        if (body.sourceId === undefined) {
+          const suppliedToken = typeof body.token === 'string' ? body.token.trim() : '';
+          if (body.clearToken === true) {
+            candidate.token = '';
+          } else if (suppliedToken || !sameGateway(existing, candidate)) {
+            candidate.token = suppliedToken;
+          } else {
+            candidate.token = secret(existing) ?? '';
+            candidate.encryptedOverlay = existing.encryptedOverlay;
+          }
         }
         adapter = new PaseoAdapter(candidate.id, candidate);
         return jsonReply({ ok: true, value: { providers: await adapter.listProviders(request.signal, cwd) } });
@@ -427,6 +453,9 @@ export function registerWebRoutes(
         }
         await withAgentRouteLock(id, async () => {
           const existing = manager.getConfig(id);
+          if (body.create === true && existing) throw new Error('Agent ID already exists');
+          const source = savedPaseo(body);
+          if (source && (existing || body.kind !== 'paseo')) throw new Error('Select a new Paseo agent ID');
           const incomingToken = typeof body.token === 'string' ? body.token.trim() : '';
           const clearToken = body.clearToken === true;
           const kind = (body.kind ?? existing?.kind) as AgentConfig['kind'];
@@ -458,6 +487,7 @@ export function registerWebRoutes(
                 : undefined;
           const candidate: AgentConfig = {
             ...existing,
+            network: (body.network ?? existing?.network) as AgentConfig['network'],
             id,
             kind,
             transport,
@@ -475,36 +505,53 @@ export function registerWebRoutes(
                   : existing?.paseoProvider
                 : undefined,
           };
+          if (
+            typeof body.model !== 'string' &&
+            (existing?.kind !== kind || existing?.paseoProvider !== candidate.paseoProvider)
+          )
+            delete candidate.model;
           for (const key of Object.keys(candidate) as Array<keyof AgentConfig>) {
             if (candidate[key] === undefined) delete candidate[key];
           }
-          const normalized = normalizeConfig({ agents: [candidate] }).agents[0]!;
-          const sameGateway =
-            existing &&
-            sameTransport &&
-            existing.kind === normalized.kind &&
-            existing.host === normalized.host &&
-            existing.port === normalized.port &&
-            Boolean(existing.tls) === Boolean(normalized.tls) &&
-            existing.basePath === normalized.basePath;
-          if (sameGateway && encryptedOverlay === undefined && existing.encryptedOverlay !== undefined) {
+          const normalized = normalizeConfig({
+            agents: [
+              source
+                ? {
+                    ...source,
+                    id,
+                    paseoProvider: candidate.paseoProvider,
+                    dshCwd: candidate.dshCwd,
+                    model: candidate.model,
+                  }
+                : candidate,
+            ],
+          }).agents[0]!;
+          const unchanged = sameGateway(existing, normalized);
+          if (unchanged && encryptedOverlay === undefined && existing.encryptedOverlay !== undefined) {
             normalized.encryptedOverlay = existing.encryptedOverlay;
           }
-          if (clearToken || incomingToken || !sameGateway) {
+          if (!source && (clearToken || incomingToken || !unchanged)) {
             // An empty token prevents falling back to the previous or ambient gateway credential.
             normalized.token = clearToken ? '' : incomingToken;
             delete normalized.tokenEnv;
           }
-          await manager.upsert(normalized, () => {
-            updateStoredState((state) => ({
-              ...state,
-              agents: [...state.agents.filter((item) => item.id !== id), normalized],
-              deletedIds: state.deletedIds.filter((item) => item !== id),
-            }));
-          });
+          await manager.upsert(
+            normalized,
+            () => {
+              if (source) savedPaseo(body);
+              updateStoredState((state) => ({
+                ...state,
+                agents: [...state.agents.filter((item) => item.id !== id), normalized],
+                deletedIds: state.deletedIds.filter((item) => item !== id),
+              }));
+            },
+            body.verify === true ? request.signal : undefined,
+          );
         });
         return jsonReply({ ok: true, value: { agents: manager.list() } });
       } catch (error) {
+        if (error instanceof GatewayCheckError)
+          return jsonReply({ ok: false, error: error.message, step: error.step }, 400);
         return errorReply(error instanceof Error ? error.message : String(error), 400);
       }
     });

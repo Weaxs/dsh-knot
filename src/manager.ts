@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { DshAdapter } from './adapters/dsh.js';
 import { PaseoAdapter } from './adapters/paseo.js';
 import { LocalOnlyAbortError, normalizeToolCallId, raceAbort, secret, stripTrailingText } from './config.js';
+import { checkGateway, GatewayCheckError } from './doctor.js';
 import { type RedactionContext, retainRedactionTail } from './policy/redact.js';
 import type {
   AgentAdapter,
@@ -65,6 +66,7 @@ export class AgentManager {
   private readonly sessionQueues = new Map<string, QueuedSessionJob[]>();
   private readonly preparingHistory = new Map<string, { ready: Promise<void>; capture: boolean }>();
   private readonly reconfiguring = new Set<string>();
+  private readonly closing = new AbortController();
   private readonly agentLocks = new Map<string, Promise<void>>();
   private readonly connectionStates = new Map<string, AgentConnectionState>();
   private jobSequence = 0;
@@ -109,6 +111,7 @@ export class AgentManager {
       | 'host'
       | 'port'
       | 'tls'
+      | 'network'
       | 'encryptedOverlay'
       | 'basePath'
       | 'dshCwd'
@@ -129,6 +132,7 @@ export class AgentManager {
       host: config.host,
       port: config.port,
       tls: config.tls,
+      network: config.network,
       encryptedOverlay: config.encryptedOverlay,
       basePath: config.basePath,
       dshCwd: config.dshCwd,
@@ -151,10 +155,18 @@ export class AgentManager {
     return Boolean(config && !this.reconfiguring.has(id) && this.configRevision(config) === revision);
   }
 
-  async upsert(config: AgentConfig, persist?: () => void): Promise<void> {
+  async upsert(config: AgentConfig, persist?: () => void, verificationSignal?: AbortSignal): Promise<void> {
     return this.withAgentLock(config.id, async () => {
       const replacement = this.factory(config);
+      let steps: DoctorStep[] | undefined;
       try {
+        if (verificationSignal) {
+          const signal = AbortSignal.any([verificationSignal, this.closing.signal]);
+          steps = await checkGateway(config, () => replacement, signal);
+          const failure = steps.find((step) => !step.ok);
+          if (failure) throw new GatewayCheckError(failure);
+          signal.throwIfAborted();
+        }
         persist?.();
       } catch (error) {
         await replacement.close().catch(() => {
@@ -181,6 +193,7 @@ export class AgentManager {
       } finally {
         this.reconfiguring.delete(config.id);
       }
+      if (steps) this.recordDoctorResult(config, steps);
     });
   }
 
@@ -515,6 +528,7 @@ export class AgentManager {
   }
 
   async close(): Promise<void> {
+    this.closing.abort(new Error('manager closed'));
     for (const key of [...this.sessionQueues.keys()]) {
       const separator = key.indexOf('\0');
       if (separator >= 0) {
@@ -523,6 +537,7 @@ export class AgentManager {
     }
     for (const controller of this.controllers.values()) controller.abort(new Error('manager closed'));
     this.controllers.clear();
+    await Promise.allSettled(this.agentLocks.values());
     await Promise.allSettled([...this.adapters.values()].map((adapter) => adapter.close()));
   }
 
@@ -625,6 +640,7 @@ export class AgentManager {
     this.agentLocks.set(agentId, chained);
     await prev;
     try {
+      this.closing.signal.throwIfAborted();
       return await fn();
     } finally {
       release();

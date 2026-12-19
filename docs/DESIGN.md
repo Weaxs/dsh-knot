@@ -57,7 +57,9 @@ Remote deployments should keep the native listener on loopback behind a private 
 
 ### Direct (default)
 
-`direct` uses an explicit gateway URL or a hostname and port. With Tailscale Serve, keep the gateway on loopback and use its HTTPS endpoint. See the [setup guide](../README.md#quick-start).
+`direct` uses an explicit gateway URL or a hostname and port. The Web UI records the network choice for editing. Public WSS, Tailscale, Headscale, WireGuard and LAN all use this transport. With Tailscale Serve, keep the gateway on loopback and use the HTTPS or WSS endpoint. See the [setup guide](../README.md#quick-start).
+
+The Web form verifies a replacement adapter before persisting it. Adding another provider from an existing Paseo connection uses the source ID and revision. The host takes the endpoint and credential configuration together from that source, ignoring client-supplied replacements. Each agent keeps its own ID and configuration.
 
 ### Local
 

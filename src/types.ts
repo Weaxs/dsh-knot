@@ -3,10 +3,12 @@ import type { IncomingMessage } from 'node:http';
 export type TransportKind = 'direct' | 'local';
 export type AgentKind = 'dsh' | 'paseo';
 
+export const NETWORKS = ['direct', 'tailscale', 'headscale', 'wireguard', 'lan', 'local'] as const;
 export interface AgentConfig {
   id: string;
   kind: AgentKind;
   transport?: TransportKind;
+  network?: (typeof NETWORKS)[number];
   host?: string;
   port?: number;
   tls?: boolean;

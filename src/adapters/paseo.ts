@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { createPaseoApi, type PaseoAgentTimelineEvent, type PaseoApi } from '@getpaseo/client';
+import {
+  createPaseoApi,
+  type PaseoAgentTimelineEvent,
+  type PaseoApi,
+  type PaseoProviderSnapshotUpdate,
+} from '@getpaseo/client';
 import { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 import { AsyncQueue } from '../async-queue.js';
 import { raceAbort, secret, shouldSkipRemoteCancel, urlHost } from '../config.js';
@@ -65,18 +70,43 @@ export class PaseoAdapter implements AgentAdapter {
     private readonly config: AgentConfig,
   ) {}
 
-  async listProviders(signal?: AbortSignal, cwd?: string) {
+  async listProviders(signal?: AbortSignal, cwd?: string, required?: string) {
     const { api } = await this.connect(signal);
-    const result = await raceAbort(api.providers.snapshot({ cwd }), this.deadline(signal)).catch((error: unknown) => {
+    const operation = this.deadline(signal);
+    const updates = new AsyncQueue<PaseoProviderSnapshotUpdate>(1);
+    let unsubscribe: (() => void) | undefined;
+    try {
+      const snapshot = await raceAbort(api.providers.snapshot({ cwd }), operation);
+      let entries = snapshot.entries;
+      for (;;) {
+        const ready = entries.filter((entry) => entry.enabled && entry.status === 'ready');
+        const pending = entries.some(
+          (entry) => entry.enabled && entry.status === 'loading' && (!required || entry.provider === required),
+        );
+        if (!pending || (!required && ready.length)) {
+          return ready.map((entry) => ({ id: entry.provider, label: entry.label ?? entry.provider }));
+        }
+        if (!unsubscribe) {
+          unsubscribe = api.providers.subscribe((update) => {
+            if (update.cwd === snapshot.cwd) updates.push(update);
+          });
+          // Recheck after subscribing in case discovery finished between the two calls.
+          entries = (await raceAbort(api.providers.snapshot({ cwd }), operation)).entries;
+          continue;
+        }
+        const update = await updates.next(operation);
+        if (update.done) throw new Error('Paseo discovery ended unexpectedly');
+        entries = update.value.entries;
+      }
+    } catch (error) {
       throw this.failure(error);
-    });
-    return result.entries
-      .filter((entry) => entry.enabled && entry.status === 'ready')
-      .map((entry) => ({ id: entry.provider, label: entry.label ?? entry.provider }));
+    } finally {
+      unsubscribe?.();
+    }
   }
 
   async health(signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const providers = await this.listProviders(signal, this.config.dshCwd);
+    const providers = await this.listProviders(signal, this.config.dshCwd, this.config.paseoProvider);
     if (!providers.some((provider) => provider.id === this.config.paseoProvider)) {
       throw new Error('The configured provider is unavailable on this Paseo daemon');
     }

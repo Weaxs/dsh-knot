@@ -22,6 +22,7 @@ import type {
   AgentTranscriptMessage,
   SessionHistoryBaseline,
 } from '../src/types.js';
+import { NETWORKS } from '../src/types.js';
 import { registerWebRoutes, WEB_ROUTES } from '../src/web/routes.js';
 
 class StubAdapter implements AgentAdapter {
@@ -324,6 +325,7 @@ describe('web UI host routes & schemastery Config', () => {
         id: 'paseo-agent',
         kind: 'paseo',
         endpoint: 'wss://paseo.example/ws',
+        network: 'headscale',
         paseoProvider: 'hermes',
         dshCwd: '/work',
         token: 'daemon-password',
@@ -345,6 +347,53 @@ describe('web UI host routes & schemastery Config', () => {
           config: expect.objectContaining({ token: 'daemon-password', encryptedOverlay: undefined }),
         }),
       );
+      await post(WEB_ROUTES.paseoProviders, {
+        id: 'paseo-agent',
+        transport: 'local',
+        endpoint: 'wss://paseo.example/ws',
+      });
+      expect(providers.mock.contexts.at(-1)).toMatchObject({ config: { token: '' } });
+      const source = {
+        sourceId: 'paseo-agent',
+        sourceRevision: manager.list().find((a) => a.id === 'paseo-agent')!.revision,
+      };
+      const sibling = {
+        ...source,
+        kind: 'paseo',
+        id: 'second-provider',
+        paseoProvider: 'codex',
+        dshCwd: '/work',
+        verify: true,
+        create: true,
+      };
+      expect((await post(WEB_ROUTES.agentSave, { ...sibling, sourceRevision: 'stale' })).ok).toBe(false);
+      expect((await post(WEB_ROUTES.paseoProviders, { ...source, endpoint: 'wss://other.example' })).ok).toBe(true);
+      expect(providers.mock.contexts.at(-1)).toMatchObject({ config: { host: 'paseo.example' } });
+      const added = await post(WEB_ROUTES.agentSave, { ...sibling, endpoint: 'wss://other.example' });
+      expect(added.ok).toBe(true);
+      expect(JSON.stringify(added)).not.toContain('daemon-password');
+      expect(manager.getConfig(sibling.id)).toMatchObject({
+        host: 'paseo.example',
+        network: 'headscale',
+        token: 'daemon-password',
+        paseoProvider: 'codex',
+      });
+      expect(manager.list().find((a) => a.id === sibling.id)?.connection.status).toBe('connected');
+      expect((await post(WEB_ROUTES.agentSave, sibling)).ok).toBe(false);
+      await post(WEB_ROUTES.agentSave, { id: sibling.id, model: 'codex-only' });
+      await post(WEB_ROUTES.agentSave, { id: sibling.id, paseoProvider: 'codex' });
+      expect(manager.getConfig(sibling.id)?.model).toBe('codex-only');
+      await post(WEB_ROUTES.agentSave, { id: sibling.id, paseoProvider: 'hermes' });
+      expect(manager.getConfig(sibling.id)?.model).toBeUndefined();
+      const previous = manager.getConfig(sibling.id);
+      const health = vi.spyOn(adapter, 'health').mockRejectedValueOnce(new Error('rejected daemon-password'));
+      const failed = await post(WEB_ROUTES.agentSave, { id: sibling.id, verify: true, dshCwd: '/bad' });
+      health.mockRestore();
+      expect(failed.ok).toBe(false);
+      expect(failed.step).toMatchObject({ name: 'gateway-health', ok: false, hint: expect.any(String) });
+      expect(JSON.stringify(failed)).not.toContain('daemon-password');
+      expect(manager.getConfig(sibling.id)).toBe(previous);
+      await post(WEB_ROUTES.agentDelete, { id: sibling.id });
     } finally {
       providers.mockRestore();
     }
@@ -1291,8 +1340,12 @@ describe('web UI host routes & schemastery Config', () => {
       let renderMain: (() => unknown) | undefined;
       let renderIcon: ((props: { active: boolean }) => unknown) | undefined;
       let activityStatus = 'running';
+      const openBundle = vi.fn();
+      let availableProvider = 'hermes';
       const root = new Context();
       (root as any).provide('slots');
+      (root as any).provide('pluginNavigation');
+      (root as any).set('pluginNavigation', { openBundle });
       (root as any).provide('connection');
       (root as any).set('connection', {
         async fetch(path: string, init?: RequestInit) {
@@ -1301,6 +1354,7 @@ describe('web UI host routes & schemastery Config', () => {
           if (path === WEB_ROUTES.state) {
             return ok({
               version: '0.2.1',
+              update: { packageName: 'dsh-knot', version: '0.2.3' },
               agents: [
                 {
                   id: 'hermes-remote',
@@ -1319,7 +1373,7 @@ describe('web UI host routes & schemastery Config', () => {
             });
           }
           if (path === WEB_ROUTES.paseoProviders) {
-            return ok({ providers: [{ id: 'hermes', label: 'Hermes' }] });
+            return ok({ providers: [{ id: availableProvider, label: availableProvider }] });
           }
           if (path === WEB_ROUTES.sessions) {
             return ok({
@@ -1420,7 +1474,11 @@ describe('web UI host routes & schemastery Config', () => {
         render();
         while (pendingEffects.length) pendingEffects.shift()!();
         await new Promise((r) => setTimeout(r, 0));
-        return collectText(render()).join('');
+        const icon = render();
+        if (findNode(icon, (node) => node.props.className === 'dk-host-count')) {
+          expect(findNode(icon, (node) => node.type === 'circle')).toBeUndefined();
+        }
+        return collectText(icon).join('');
       };
       expect(await renderBadge(false)).toBe('运行中');
       expect(await renderBadge(true)).toBe('');
@@ -1440,6 +1498,20 @@ describe('web UI host routes & schemastery Config', () => {
         prompt: 'older prompt',
       });
       const firstChat = await flush();
+      const badge = findNode(firstChat, (node) => node.props.className === 'dk-update')!;
+      expect(collectText(badge).join('')).toContain('新版本↑ v0.2.3');
+      expect(badge.props.href).toBe('https://github.com/Weaxs/dsh-knot/releases/latest');
+      const preventDefault = vi.fn();
+      const jump = () => (badge.props.onClick as (event: unknown) => void)({ preventDefault });
+      jump();
+      expect(openBundle).toHaveBeenCalledWith('dsh-knot');
+      expect(preventDefault).toHaveBeenCalledOnce();
+      openBundle.mockImplementationOnce(() => {
+        throw new Error('navigation unavailable');
+      });
+      jump();
+      expect(preventDefault).toHaveBeenCalledOnce();
+
       settledJobs.pop();
       expect(findButton(firstChat, 'Live session')?.props['aria-current']).toBe('true');
       const toggle = findNode(firstChat, (node) => node.props['aria-label'] === '收起会话列表')!;
@@ -1449,13 +1521,37 @@ describe('web UI host routes & schemastery Config', () => {
       (findNode(collapsed, (node) => node.props['aria-label'] === '展开会话列表')!.props.onClick as () => void)();
       (findButton(firstChat, '助手设置')!.props.onClick as () => void)();
       let dashboard = await flush();
+      expect(findNode(dashboard, (node) => node.props.className === 'dk-update')).toBeDefined();
       (findButton(dashboard, '添加助手')!.props.onClick as () => void)();
       const withDialog = await flush();
       const dialog = findNode(withDialog, (vnode) => vnode.props.role === 'dialog')!;
       const heading = findNode(dialog, (vnode) => vnode.type === 'h3')!;
       expect(dialog.props['aria-labelledby']).toBe(heading.props.id);
       expect(collectText(heading)).toContain('添加远端助手');
-      const endpoint = findNode(dialog, (vnode) => vnode.props.placeholder === 'https://my-vm.tailnet.ts.net')!;
+      const transport = findNode(dialog, (node) => node.type === 'select' && node.props.value === 'direct')!;
+      expect(collectText(transport)).toEqual(
+        expect.arrayContaining(['公网直连', 'Tailscale', 'Headscale', 'WireGuard', '局域网', '本机']),
+      );
+      for (const network of NETWORKS)
+        expect(findNode(transport, (node) => node.type === 'option' && node.props.value === network)).toBeDefined();
+      const fieldEvent = (value: string) => ({ target: { value } });
+      for (const network of ['direct', 'lan', 'wireguard', 'headscale']) {
+        (transport.props.onChange as (event: unknown) => void)(fieldEvent(network));
+        const url = findNode(
+          await flush(),
+          (node) => node.type === 'input' && String(node.props.placeholder).includes('://'),
+        )!;
+        (url.props.onInput as (e: unknown) => void)(fieldEvent('ws://10.0.0.2:6767/ws'));
+        const entered = await flush();
+        const confirm = findNode(entered, (node) => node.props.type === 'checkbox');
+        if (network === 'direct' || network === 'lan') {
+          expect(confirm).toBeUndefined();
+          expect(collectText(entered).join('')).toContain('WSS 或 HTTPS');
+        } else expect(confirm?.props.checked).toBe(false);
+      }
+      (transport.props.onChange as (event: unknown) => void)(fieldEvent('tailscale'));
+      const tailForm = await flush();
+      const endpoint = findNode(tailForm, (vnode) => vnode.props.placeholder === 'wss://my-vm.tailnet.ts.net/ws')!;
       const enterEndpoint = (value: string) =>
         (endpoint.props.onInput as (e: { target: { value: string } }) => void)({ target: { value } });
       const overlayInput = (node: unknown) =>
@@ -1490,9 +1586,20 @@ describe('web UI host routes & schemastery Config', () => {
       const readyForm = await flush();
       expect(overlayInput(readyForm)).toBeUndefined();
       expect(findNode(readyForm, (node) => node.props.type === 'password')?.props.value).toBe('');
-      (findButton(readyForm, '读取 provider')!.props.onClick as () => void)();
+      expect(findButton(readyForm, '查找助手')!.props.disabled).toBe(true);
+      const directory = findNode(readyForm, (node) => node.props.placeholder === '/home/user/project')!;
+      (directory.props.onInput as (event: unknown) => void)(fieldEvent('/work'));
+      const find = findButton(await flush(), '查找助手')!;
+      expect(find.props.disabled).toBe(false);
+      (find.props.onClick as () => void)();
       const providerForm = await flush();
       expect(findNode(providerForm, (node) => node.type === 'option' && node.props.value === 'hermes')).toBeDefined();
+      availableProvider = 'codex';
+      (findButton(providerForm, '刷新')!.props.onClick as () => void)();
+      const refreshed = await flush();
+      expect(findNode(refreshed, (node) => node.type === 'select' && node.props.value === 'codex')).toBeUndefined();
+      expect(findNode(refreshed, (node) => node.type === 'option' && node.props.value === 'codex')).toBeDefined();
+      expect(findButton(refreshed, '连接并对话')!.props.disabled).toBe(true);
       const close = findNode(dialog, (vnode) => vnode.props['aria-label'] === '关闭')!;
       (close.props.onClick as () => void)();
       dashboard = await flush();

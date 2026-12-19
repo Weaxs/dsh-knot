@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
-import type { AgentConfig, PluginConfig } from './types.js';
+import { type AgentConfig, NETWORKS, type PluginConfig } from './types.js';
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -39,6 +39,9 @@ function normalizeAgent(agent: AgentConfig, ids: Set<string>): AgentConfig {
   if (!['dsh', 'paseo'].includes(agent.kind)) throw new ConfigError(`${agent.id}: kind must be dsh or paseo`);
   const transport = agent.transport ?? 'direct';
   if (transport !== 'direct' && transport !== 'local') throw new ConfigError(`${agent.id}: invalid transport`);
+  if (agent.network !== undefined && !NETWORKS.includes(agent.network)) {
+    throw new ConfigError(`${agent.id}: invalid network`);
+  }
   if (agent.encryptedOverlay !== undefined && typeof agent.encryptedOverlay !== 'boolean') {
     throw new ConfigError(`${agent.id}: encryptedOverlay must be a boolean`);
   }
@@ -151,7 +154,8 @@ export function stripTrailingText(source: string, suffix: string): string {
 
 export async function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
-  if (signal.aborted) throw signal.reason ?? new Error('request aborted');
+  // The operation may have cancelled synchronously. Observe its rejection even when cancellation wins.
+  if (signal.aborted) return Promise.race([Promise.reject(signal.reason ?? new Error('request aborted')), promise]);
   let onAbort: (() => void) | undefined;
   try {
     return await Promise.race([

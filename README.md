@@ -42,7 +42,7 @@
 When loaded in `dsh web`, **dsh-knot** registers the **Remote Agents / 远端助手** sidebar entry:
 
 <p align="center">
-  <img src="docs/assets/dashboard-preview.svg" alt="DSH Knot Web UI inside DeepSeek Harness" width="100%" />
+  <img src="docs/assets/dashboard-preview.png" alt="DSH Knot Web UI inside DeepSeek Harness" width="100%" />
 </p>
 
 - **Resume a conversation** by opening Remote Agents. Knot remembers the last agent and session in this tab while the agent configuration revision is unchanged. Select another agent to expand its conversations. Use the panel button to hide or show the list.
@@ -51,6 +51,7 @@ When loaded in `dsh web`, **dsh-knot** registers the **Remote Agents / 远端助
 - **Send and retry**. The message appears immediately. If the host does not acknowledge it, retry the unchanged message to reuse its submission ID. The host deduplicates retries while it retains the job.
 - **Follow background work** from the sidebar icon. Blue means work is running, amber means approval is needed, green means a result is ready, and red indicates failure. While the icon is mounted outside the panel, it checks the local host every five seconds for job IDs and statuses only. Click a completion notification to open its conversation. The unread count remains after the notification disappears. Open Remote Agents to jump to a pending approval or unread result. Inside the panel, select a task to open its conversation. Approvals always require an explicit choice.
 - **Agent settings** holds connection management, diagnostics and read-only sharing.
+- **Update Knot** from the new version badge in chat or Agent settings. It opens the installed package in Plugins, where you can review and apply the update. Older hosts without plugin navigation open GitHub Releases. While the panel is open, Knot checks the installed package name on npm in the background and falls back to npmmirror. Successful checks are cached for one hour. Git checkouts skip this check.
 - **Inspect connections**: Run `knot_doctor` across all configured agents or expand per-agent gateway checks.
 - Expand **Thinking** or **Activity** when the agent reports reasoning or tool activity. Queue follow-up messages while a turn is running (queued turns execute in order after the current turn completes and can be removed before dispatch). Reopen a listed remote session to continue it. The panel displays turns observed by Knot. To display reasoning from OpenClaw, enable reasoning visibility for the session. [OpenClaw reasoning settings](https://docs.openclaw.ai/tools/thinking#reasoning-visibility-reasoning)
 - Drag the divider beside the conversation history to resize it, or focus it and use the arrow keys. Double-click to reset.
@@ -98,16 +99,18 @@ Then add the absolute repository directory through **Plugins → Add plugin** an
 > **Fastest path:** Prefer to let your server agent and local `dsh` agent handle installation, private networking, and verification automatically? Use the **[Connect a Remote Agent with Two Prompts](docs/TWO_PROMPT_SETUP.md)** guide — pick a network, copy Prompt 1 to the target host, and forward its handoff block with Prompt 2 to your local `dsh` agent.
 
 1. Open **Remote Agents / 远端助手** in the left sidebar of `dsh web`.
-2. The setup form opens automatically the first time. For another connection, open **Agent settings → Add Agent**.
-3. Paste the remote address. A dsh Web launch URL with a single `token` query parameter fills the masked token field and removes the query from the address. WebSocket URLs and port 6767 suggest Paseo. Check the suggested agent ID and protocol before connecting.
-4. For Paseo, enter a working directory under **Advanced settings** and the daemon password if required, then click **Load providers**. Knot selects a sole provider automatically. The directory must exist wherever the provider runs.
-5. Click **Connect and chat**. Knot saves the connection and opens chat after a successful check. The form shows progress during the check. If it fails, correct the saved connection in the same form and try again. The panel stores settings in `$DSH_KNOT_STATE_DIR/agents.json` when set, otherwise in `$DSH_HOME/knot/agents.json` (default `~/.dsh/knot/agents.json`). The file has `0600` permissions.
+2. Click **Add Agent** in the chat sidebar or settings. The form opens automatically on first use. Choose a saved Paseo connection or select a network and service below.
+3. For **Paseo**, enter the daemon URL, password and an existing working directory on that machine. Click **Find agents**, then select an available agent. Knot selects a sole result automatically. If another agent is still starting, refresh the list. For **Remote DSH**, paste the dsh Web launch URL. A single `token` query parameter moves into the masked credential field.
+4. Review the suggested agent ID and click **Connect and chat**. Knot checks the connection before saving. A failed check leaves the previous configuration in place. Retry a failed session list or edit the connection from chat.
+5. To add another harness on the same machine, use **Add Agent** from chat. Knot reuses the selected endpoint and credentials on the host. Each saved assistant has its own configuration and history. Later edits to one do not update the others.
+
+Settings are stored in `$DSH_KNOT_STATE_DIR/agents.json` when set, otherwise in `$DSH_HOME/knot/agents.json` (default `~/.dsh/knot/agents.json`). The file has `0600` permissions.
 
 Saved entries for the retired direct Hermes, OpenClaw, and ACP kinds are skipped and dropped on the next state write. Recreate them as Paseo connections. Keep a copy of the original state file if you need to roll back to a version that uses the old connection kinds.
 
 ### Paseo
 
-Run a Paseo daemon on the machine that runs the agents. For a same-host setup, use `ws://127.0.0.1:6767/ws`. For a remote daemon, use an authenticated private WSS address or a verified encrypted private network. Install, enable, and authenticate providers in Paseo before loading the list in Knot. [Paseo setup](https://github.com/getpaseo/paseo/blob/v0.18.1/README.md) · [Paseo provider setup](https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/providers.md)
+Run a Paseo daemon on the machine that runs the agents. For a same-host setup, use `ws://127.0.0.1:6767/ws`. For remote access, choose a [connection method](#transports). A Paseo address points to the daemon, not a harness HTTP API. Install, enable, and authenticate providers in Paseo before loading the list in Knot. [Paseo setup](https://github.com/getpaseo/paseo/blob/v0.18.1/README.md) · [Paseo provider setup](https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/providers.md)
 
 For Hermes, activate Paseo's bundled Hermes provider. For OpenClaw, add a custom ACP provider to Paseo that runs the official `openclaw acp` command. For a remote Gateway, add `--url` and `--token-file` to that provider's command in Paseo. [Paseo custom providers](https://github.com/getpaseo/paseo/blob/v0.18.1/docs/custom-providers.md) · [OpenClaw ACP setup](https://docs.openclaw.ai/cli/acp)
 
@@ -198,10 +201,18 @@ mcp_servers:
 
 ## Transports
 
-| Transport          | Best for                          | Notes                                                        |
-| ------------------ | --------------------------------- | ------------------------------------------------------------ |
-| `direct` (default) | Tailscale, Headscale, private LAN | Provide a full endpoint URL or a `host` and optional `port`. |
-| `local`            | Agents on the same machine        | Defaults to `127.0.0.1`.                                     |
+The picker guides setup over existing networks. It does not install VPN clients, open ports or change routes. Every harness uses the same Paseo client. Remote DSH uses its native HTTP API.
+
+| Connection | Example Paseo address          | Setup                                                                                                                                                                   |
+| ---------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Public     | `wss://paseo.example.com/ws`   | Use a trusted TLS certificate, WebSocket forwarding and a strong daemon password. Keep the daemon on loopback behind the proxy and restrict ingress to trusted clients. |
+| Tailscale  | `wss://node.example.ts.net/ws` | Use the Tailscale Serve address reachable from the dsh host.                                                                                                            |
+| Headscale  | `ws://node.internal:6767/ws`   | Use an enrolled node and verify the encrypted route. Keep the existing control server.                                                                                  |
+| WireGuard  | `ws://10.0.0.2:6767/ws`        | Verify that the tunnel routes this IP and the daemon is reachable on it.                                                                                                |
+| LAN        | `wss://server.lan/ws`          | Use a trusted TLS endpoint on the LAN.                                                                                                                                  |
+| Local      | `ws://127.0.0.1:6767/ws`       | Use the machine running dsh. The port is optional.                                                                                                                      |
+
+The first five choices use `transport: direct`. Local uses `transport: local`. Selecting a VPN never confirms encryption automatically.
 
 Credentialed connections require HTTPS or WSS outside loopback. For a verified encrypted overlay, select the encrypted private network checkbox in Remote Agents or set `encryptedOverlay: true` for the endpoint in `cordis.patch.yml`. If a saved HTTP or WebSocket connection is blocked after upgrading, edit its URL to use HTTPS or WSS, or select the checkbox after verifying the encrypted route. Ordinary private LANs require HTTPS or WSS.
 
