@@ -1,11 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DshAdapter } from '../src/adapters/dsh.js';
 import { PaseoAdapter } from '../src/adapters/paseo.js';
-import { normalizeConfig } from '../src/config.js';
+import { normalizeConfig, raceAbort } from '../src/config.js';
 import { requireSecureGateway } from '../src/policy/auth.js';
 import { redact, redactText, redactTextSegments, retainRedactionTail, toolInputPreview } from '../src/policy/redact.js';
 
 describe('configuration and policy', () => {
+  it('keeps the abort reason and handles a simultaneous operation rejection', async () => {
+    const reason = new Error('cancelled');
+    await expect(raceAbort(Promise.reject(new Error('connection closed')), AbortSignal.abort(reason))).rejects.toBe(
+      reason,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+  });
   it.each([
     ['dsh', DshAdapter],
     ['paseo', PaseoAdapter],

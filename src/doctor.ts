@@ -1,7 +1,7 @@
-import { secret, urlHost } from './config.js';
+import { raceAbort, secret, urlHost } from './config.js';
 import type { AgentManager } from './manager.js';
 import { redactText } from './policy/redact.js';
-import type { AgentConfig, DoctorStep } from './types.js';
+import type { AgentAdapter, AgentConfig, DoctorStep } from './types.js';
 
 export type { DoctorStep } from './types.js';
 
@@ -16,25 +16,7 @@ export async function runDoctor(
   return {
     agents: await Promise.all(
       configs.map(async (config) => {
-        const steps: DoctorStep[] = [];
-        const isWebSocket = config.kind === 'paseo';
-        const scheme = `${isWebSocket ? 'ws' : 'http'}${config.tls ? 's' : ''}`;
-        const host = urlHost(config.host ?? '127.0.0.1');
-        const detail = `Connecting to ${scheme}://${host}:${config.port}${config.basePath ?? ''}.`;
-        steps.push({ name: `${config.transport ?? 'direct'}-transport`, ok: true, detail });
-        const timeout = AbortSignal.timeout(config.connectTimeoutMs ?? 15_000);
-        const healthSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-        try {
-          const health = await manager.adapter(config.id).health(healthSignal);
-          if (health.ok === false) throw new Error('The gateway reported unhealthy status.');
-          steps.push({ name: 'gateway-health', ok: true, detail: 'Gateway connection verified.' });
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          const token = secret(config);
-          const detail = redactText(token ? message.replaceAll(token, '[REDACTED]') : message).slice(0, 2_048);
-          steps.push({ name: 'gateway-health', ok: false, detail, hint: gatewayHint(config, detail) });
-        }
-        signal?.throwIfAborted();
+        const steps = await checkGateway(config, () => manager.adapter(config.id), signal);
         manager.recordDoctorResult(config, steps);
         return { id: config.id, steps };
       }),
@@ -61,4 +43,38 @@ function gatewayHint(config: AgentConfig, detail: string): string {
     return 'Verify the gateway is running and this device can reach the endpoint through the private network or proxy.';
   }
   return 'Verify that the endpoint serves this agent protocol.';
+}
+
+export class GatewayCheckError extends Error {
+  constructor(readonly step: DoctorStep) {
+    super(step.detail);
+  }
+}
+
+export async function checkGateway(
+  config: AgentConfig,
+  getAdapter: () => AgentAdapter,
+  signal?: AbortSignal,
+): Promise<DoctorStep[]> {
+  signal?.throwIfAborted();
+  const steps: DoctorStep[] = [];
+  const isWebSocket = config.kind === 'paseo';
+  const scheme = `${isWebSocket ? 'ws' : 'http'}${config.tls ? 's' : ''}`;
+  const host = urlHost(config.host ?? '127.0.0.1');
+  const detail = `Connecting to ${scheme}://${host}:${config.port}${config.basePath ?? ''}.`;
+  steps.push({ name: `${config.transport ?? 'direct'}-transport`, ok: true, detail });
+  const timeout = AbortSignal.timeout(config.connectTimeoutMs ?? 15_000);
+  const healthSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  try {
+    const health = await raceAbort(getAdapter().health(healthSignal), healthSignal);
+    if (health.ok === false) throw new Error('The gateway reported unhealthy status.');
+    steps.push({ name: 'gateway-health', ok: true, detail: 'Gateway connection verified.' });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const token = secret(config);
+    const detail = redactText(token ? message.replaceAll(token, '[REDACTED]') : message).slice(0, 2_048);
+    steps.push({ name: 'gateway-health', ok: false, detail, hint: gatewayHint(config, detail) });
+  }
+  signal?.throwIfAborted();
+  return steps;
 }

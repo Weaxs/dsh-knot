@@ -17,6 +17,7 @@ const sdk = vi.hoisted(() => ({
     timeline: { subscribe: vi.fn() },
   },
   snapshot: vi.fn(),
+  subscribeProviders: vi.fn(),
   list: vi.fn(),
   dispose: vi.fn(),
 }));
@@ -24,7 +25,7 @@ const sdk = vi.hoisted(() => ({
 vi.mock('@getpaseo/client', () => ({
   createPaseoApi: () => ({
     agents: { ref: () => sdk.agent, list: sdk.list },
-    providers: { snapshot: sdk.snapshot },
+    providers: { snapshot: sdk.snapshot, subscribe: sdk.subscribeProviders },
     dispose: sdk.dispose,
   }),
 }));
@@ -57,6 +58,7 @@ describe('Paseo adapter', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    sdk.subscribeProviders.mockReturnValue(vi.fn());
     sdk.daemon.subscribeConnectionStatus.mockImplementation((listener) => {
       disconnect = () => listener({ status: 'disconnected' });
       return () => {};
@@ -68,6 +70,26 @@ describe('Paseo adapter', () => {
     sdk.agent.refresh.mockResolvedValue({ agent: idleAgent });
     sdk.daemon.respondToPermissionAndWait.mockResolvedValue(undefined);
     adapter = new PaseoAdapter(config.id, config);
+  });
+
+  it('accepts a cold provider as soon as it is ready even while another provider is loading', async () => {
+    const unsubscribe = vi.fn();
+    const slow = { provider: 'slow', enabled: true, status: 'loading' };
+    sdk.subscribeProviders.mockImplementation((handler) => {
+      handler({ cwd: '/tmp', entries: [{ provider: 'fixture', enabled: true, status: 'ready' }, slow] });
+      handler({ cwd: '/unrelated', entries: [slow] });
+      return unsubscribe;
+    });
+    sdk.snapshot.mockResolvedValue({
+      cwd: '/tmp',
+      entries: [{ provider: 'fixture', enabled: true, status: 'loading' }, slow],
+    });
+    try {
+      await expect(adapter.health()).resolves.toMatchObject({ ok: true });
+      expect(unsubscribe).toHaveBeenCalledOnce();
+    } finally {
+      await adapter.close();
+    }
   });
 
   it('lists the ready provider while another provider is loading', async () => {

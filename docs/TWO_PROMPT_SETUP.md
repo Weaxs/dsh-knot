@@ -133,7 +133,8 @@ Task steps:
      - For HTTP or WS over a verified, authenticated encrypted private network, select the encrypted private network checkbox or set `encryptedOverlay: true` via `agent-save` or declarative configuration. For an ordinary LAN gateway carrying credentials, use HTTPS or WSS.
    - For network endpoints, handle credentials as follows.
      - **Saving via Remote Agents (`/api/dsh-knot/agent-save` or panel UI)**:
-       - Note that saving a **new** connection (or changing a gateway endpoint) without an explicit `token` writes `token: ""` and clears `tokenEnv`, which intentionally disables ambient environment-variable fallback.
+       - **Use a saved connection** (`sourceId` and `sourceRevision`) copies the chosen Paseo endpoint and credential settings together on the host. The new assistant keeps its own copy. Later password changes must be applied to each saved assistant.
+       - Otherwise, saving a **new** connection (or changing a gateway endpoint) without an explicit `token` writes `token: ""` and clears `tokenEnv`, which intentionally disables ambient environment-variable fallback.
        - For `dsh_launch_token` or `paseo_password`:
          - When updating an **unchanged** gateway endpoint that already has a saved token, omit `token` to preserve it.
          - When creating a new connection (or changing the endpoint), if the exact gateway's secret is already available locally (for example in the matching local env var `DSH_GATEWAY_TOKEN` or `DSH_KNOT_PASEO_PASSWORD`, or a local secret file), pass that secret in the `token` field when saving — never echo or log the secret value.

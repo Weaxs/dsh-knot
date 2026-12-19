@@ -45,6 +45,65 @@ class RunningAdapter extends FakeAdapter {
 }
 
 describe('AgentManager', () => {
+  it('skips verification and persistence when a save was cancelled before admission', async () => {
+    const adapter = new FakeAdapter(config.id);
+    const health = vi.spyOn(adapter, 'health');
+    const persist = vi.fn();
+    const manager = new AgentManager([], 10000, () => adapter);
+    await expect(manager.upsert(config, persist, AbortSignal.abort(new Error('cancelled')))).rejects.toThrow(
+      'cancelled',
+    );
+    expect(health).not.toHaveBeenCalled();
+    expect(persist).not.toHaveBeenCalled();
+    await manager.close();
+  });
+
+  it('keeps other doctor results when one adapter is being replaced', async () => {
+    const manager = new AgentManager([config, { ...config, id: 'other' }], 10000, (c) => new FakeAdapter(c.id));
+    let started!: () => void;
+    let release!: () => void;
+    const closing = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(manager.adapter(config.id), 'close').mockImplementation(() => {
+      started();
+      return hold;
+    });
+    const replacement = manager.upsert({ ...config, port: 443 });
+    await closing;
+    const results = await runDoctor(manager).finally(release);
+    await replacement;
+    expect(results.agents.map((a) => a.steps.at(-1)?.ok)).toEqual([false, true]);
+    await manager.close();
+  });
+
+  it('closes an unverified replacement without saving when the manager unloads', async () => {
+    const adapter = new FakeAdapter(config.id);
+    const close = vi.spyOn(adapter, 'close');
+    const persist = vi.fn();
+    let started!: () => void;
+    const checking = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    vi.spyOn(adapter, 'health').mockImplementation(() => {
+      started();
+      return new Promise(() => {});
+    });
+    const manager = new AgentManager([], 10000, () => adapter);
+    const rejected = expect(manager.upsert(config, persist, new AbortController().signal)).rejects.toThrow(
+      'manager closed',
+    );
+    await checking;
+    await manager.close();
+    await rejected;
+    expect(close).toHaveBeenCalledOnce();
+    expect(persist).not.toHaveBeenCalled();
+    expect(manager.list()).toEqual([]);
+  });
+
   it('does not apply a doctor result from an agent replaced during the check', async () => {
     let completeProbe!: (result: { ok: boolean }) => void;
     const probe = new Promise<{ ok: boolean }>((resolve) => {
