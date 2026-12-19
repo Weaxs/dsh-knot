@@ -72,7 +72,7 @@
     }
   },
   "dependencies": {
-    "@getpaseo/client": "0.18.1"
+    "@getpaseo/client": "0.22.1"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.1.0 <5",
@@ -90,12 +90,12 @@
     }
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.8",
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
-    "@types/node": "^26.6.6",
-    "@vitest/coverage-v8": "^5.1.1",
-    "typescript": "^7.0.2",
-    "vitest": "^5.1.1"
+    "@biomejs/biome": "^2.6.11",
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
+    "@types/node": "^26.6.12",
+    "@vitest/coverage-v8": "^5.1.2",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }
