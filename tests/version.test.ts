@@ -19,6 +19,28 @@ describe('Knot update notices', () => {
     expect(isNewerRelease(latest, current)).toBe(newer);
   });
 
+  it('cancels oversized chunked metadata and uses the mirror without waiting for EOF', async () => {
+    const name = 'dsh-knot';
+    const cancel = vi.fn();
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(256 * 1024));
+        controller.enqueue(new Uint8Array(1));
+      },
+      cancel,
+    });
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(body))
+      .mockResolvedValueOnce(Response.json({ name, version: '0.2.3' }));
+    vi.stubGlobal('fetch', fetch);
+    const read = createUpdateCheck(new AbortController().signal, { name, version: '0.2.1' });
+    expect(read()).toBeUndefined();
+    await vi.waitFor(() => expect(read()?.version).toBe('0.2.3'));
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['dsh-knot', '@weaxs/dsh-knot'])(
     'shares background checks for %s, retries and expires cached updates',
     async (name) => {
