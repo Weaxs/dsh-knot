@@ -150,6 +150,7 @@ interface DoctorStep {
 }
 
 interface KnotState {
+  update?: { packageName: string; version: string };
   version: string;
   agents: AgentSummary[];
   jobs: JobSummary[];
@@ -320,6 +321,8 @@ const DICTS: Record<string, Record<string, string>> = {
     chatReleaseLocalSession: '释放本地会话',
     chatRemoteMayRun: '原远端任务可能仍在运行。',
     chatBack: '助手设置',
+    updateLabel: '新版本',
+    updateTip: '点击前往插件页更新',
     chatPreparing: '正在生成…',
     chatThought: '思考',
     chatToolActivity: '执行过程',
@@ -487,6 +490,8 @@ const DICTS: Record<string, Record<string, string>> = {
     chatReleaseLocalSession: 'Release local session',
     chatRemoteMayRun: 'The previous remote task may still be running.',
     chatBack: 'Agent settings',
+    updateLabel: 'Update',
+    updateTip: 'Open the Plugins page to update',
     chatPreparing: 'Generating…',
     chatThought: 'Thinking',
     chatToolActivity: 'Activity',
@@ -628,6 +633,11 @@ body[data-ds-dark-theme] .dk-root {
 .dk-topbar {
   display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
 }
+.dk-update { display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border:1px solid var(--dk-line); border-radius:9px; background:var(--dk-surface); color:var(--dk-text-2); font-size:12px; line-height:1.4; text-decoration:none; white-space:nowrap; flex-shrink:0; }
+.dk-update strong { font-weight:600; color:#b85b00; }
+body[data-ds-dark-theme] .dk-update strong { color:#ffb353; }
+.dk-update:hover { background:var(--dk-fill); }
+@media(max-width:640px) { .dk-update span { display:none; } }
 .dk-topbar-left { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .dk-title { font-size: 18px; font-weight: 600; letter-spacing: -0.015em; margin: 0; color: var(--dk-text); }
 .dk-summary-inline {
@@ -1420,6 +1430,7 @@ function connectionError(message: string, t: Translate) {
 }
 
 interface ChatProps {
+  updatePill: unknown;
   initialSession: string;
   remember: (session: string) => void;
   alerts: JobSummary[];
@@ -1485,6 +1496,7 @@ function makeRemoteChat(React: ReactModule, ctx: ClientContext, primitives: Chat
     lang,
     t,
     onAgentChange,
+    updatePill,
     onAdd,
     onEdit,
     dialog,
@@ -1925,6 +1937,7 @@ function makeRemoteChat(React: ReactModule, ctx: ClientContext, primitives: Chat
       feedback ? h('div', { className: 'dk-toast', role: 'status' }, feedback) : null,
       showNotice && notice ? h('div', { className: 'dk-notice', role: 'status' }, alertButton(notice)) : null,
       h(Thread, {
+        updatePill,
         key: thread.key,
         agent,
         jobs,
@@ -1941,6 +1954,7 @@ function makeRemoteChat(React: ReactModule, ctx: ClientContext, primitives: Chat
 }
 
 interface ThreadProps {
+  updatePill: unknown;
   agent: AgentSummary;
   jobs: JobSummary[];
   session: string;
@@ -2017,6 +2031,7 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
   const submissions = new Map<string, Submission>();
   const views = new Map<string, { draft: string; top?: number; lastUpdate?: number }>();
   return function ChatThread({
+    updatePill,
     agent,
     jobs,
     session,
@@ -2978,6 +2993,7 @@ function makeChatThread(React: ReactModule, ctx: ClientContext, primitives: Chat
               (sessionId ? untitled(sessionId, t) : t('chatNewSession')),
           ),
           h('span', { className: 'dk-chat-thread-agent', title: agent.id }, agent.paseoProvider ?? agent.id),
+          updatePill,
         ),
         sessionId
           ? h(
@@ -3902,8 +3918,36 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
         ),
       );
     }
+    const update = state?.update;
+    const updatePill = update
+      ? h(
+          'a',
+          {
+            className: 'dk-update',
+            href: 'https://github.com/Weaxs/dsh-knot/releases/latest',
+            target: '_blank',
+            rel: 'noreferrer',
+            title: t('updateTip'),
+            'aria-label': [t('updateLabel'), `v${update.version}`, t('updateTip')].join(' '),
+            onClick: (event: { preventDefault(): void }) => {
+              try {
+                const navigation = ctx.get?.('pluginNavigation') as { openBundle?: (name: string) => void } | undefined;
+                if (navigation?.openBundle) {
+                  navigation.openBundle(update.packageName);
+                  event.preventDefault();
+                }
+              } catch {
+                // Older hosts can follow the release link when plugin navigation is unavailable.
+              }
+            },
+          },
+          h('span', null, t('updateLabel')),
+          h('strong', null, `↑ v${update.version}`),
+        )
+      : null;
     if (chatAgent) {
       return h(Chat, {
+        updatePill,
         key: chatAgent.revision,
         initialSession: sessions.get(chatAgent.revision) ?? '',
         remember,
@@ -3944,6 +3988,7 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
             'div',
             { className: 'dk-topbar-left' },
             h('h1', { className: 'dk-title' }, t('title')),
+            updatePill,
             h(
               'div',
               { className: 'dk-summary-inline' },

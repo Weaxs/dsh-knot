@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Knot",
-    "description": "Connect dsh with any ACP v1 agent, Hermes, OpenClaw, and remote dsh instances over SSH, Tailscale, or local transports. Run remote tasks, continue sessions, and share allow-listed dsh sessions through a read-only MCP endpoint."
+    "description": "Connect to Hermes, OpenClaw and other agents through Paseo, or to remote dsh. Use local, direct TLS or private network connections such as Tailscale. Share selected local sessions over read-only MCP."
   }
 }

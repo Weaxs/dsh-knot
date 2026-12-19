@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Knot",
-    "description": "通过 SSH、Tailscale 或本地传输连接 dsh 与任意 ACP v1 助手、Hermes、OpenClaw 及远程 dsh。运行远程任务、继续会话，并通过只读 MCP 端点共享白名单中的 dsh 会话。"
+    "description": "通过 Paseo 连接 Hermes、OpenClaw 等助手，也可连接远程 dsh。支持本机、公网直连和 Tailscale 等私网连接。可通过只读 MCP 共享选定的本地会话。"
   }
 }

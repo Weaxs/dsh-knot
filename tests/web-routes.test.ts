@@ -1340,9 +1340,12 @@ describe('web UI host routes & schemastery Config', () => {
       let renderMain: (() => unknown) | undefined;
       let renderIcon: ((props: { active: boolean }) => unknown) | undefined;
       let activityStatus = 'running';
+      const openBundle = vi.fn();
       let availableProvider = 'hermes';
       const root = new Context();
       (root as any).provide('slots');
+      (root as any).provide('pluginNavigation');
+      (root as any).set('pluginNavigation', { openBundle });
       (root as any).provide('connection');
       (root as any).set('connection', {
         async fetch(path: string, init?: RequestInit) {
@@ -1351,6 +1354,7 @@ describe('web UI host routes & schemastery Config', () => {
           if (path === WEB_ROUTES.state) {
             return ok({
               version: '0.2.1',
+              update: { packageName: 'dsh-knot', version: '0.2.3' },
               agents: [
                 {
                   id: 'hermes-remote',
@@ -1494,6 +1498,20 @@ describe('web UI host routes & schemastery Config', () => {
         prompt: 'older prompt',
       });
       const firstChat = await flush();
+      const badge = findNode(firstChat, (node) => node.props.className === 'dk-update')!;
+      expect(collectText(badge).join('')).toContain('新版本↑ v0.2.3');
+      expect(badge.props.href).toBe('https://github.com/Weaxs/dsh-knot/releases/latest');
+      const preventDefault = vi.fn();
+      const jump = () => (badge.props.onClick as (event: unknown) => void)({ preventDefault });
+      jump();
+      expect(openBundle).toHaveBeenCalledWith('dsh-knot');
+      expect(preventDefault).toHaveBeenCalledOnce();
+      openBundle.mockImplementationOnce(() => {
+        throw new Error('navigation unavailable');
+      });
+      jump();
+      expect(preventDefault).toHaveBeenCalledOnce();
+
       settledJobs.pop();
       expect(findButton(firstChat, 'Live session')?.props['aria-current']).toBe('true');
       const toggle = findNode(firstChat, (node) => node.props['aria-label'] === '收起会话列表')!;
@@ -1503,6 +1521,7 @@ describe('web UI host routes & schemastery Config', () => {
       (findNode(collapsed, (node) => node.props['aria-label'] === '展开会话列表')!.props.onClick as () => void)();
       (findButton(firstChat, '助手设置')!.props.onClick as () => void)();
       let dashboard = await flush();
+      expect(findNode(dashboard, (node) => node.props.className === 'dk-update')).toBeDefined();
       (findButton(dashboard, '添加助手')!.props.onClick as () => void)();
       const withDialog = await flush();
       const dialog = findNode(withDialog, (vnode) => vnode.props.role === 'dialog')!;

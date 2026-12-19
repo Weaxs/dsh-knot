@@ -8,7 +8,7 @@ import type { SessionControllerLike } from '../mcp/session-service.js';
 import { redact, redactTextSegments } from '../policy/redact.js';
 import { updateStoredState } from '../store.js';
 import type { AgentConfig, AgentJob } from '../types.js';
-import { VERSION } from '../version.js';
+import { createUpdateCheck, VERSION } from '../version.js';
 
 interface ConnectionHostFace {
   fetch?: {
@@ -157,6 +157,9 @@ export function registerWebRoutes(
         : (targetCtx as unknown as { connection?: ConnectionHostFace }).connection;
     if (typeof conn?.fetch?.register !== 'function') return;
 
+    const lifetime = new AbortController();
+    const readUpdate = createUpdateCheck(lifetime.signal);
+    targetCtx.effect(() => () => lifetime.abort());
     const register = (path: string, handler: (request: Request) => Promise<Response>) => {
       const dispose = conn.fetch!.register!({
         path,
@@ -208,6 +211,7 @@ export function registerWebRoutes(
           ok: true,
           value: {
             version: VERSION,
+            update: readUpdate(),
             agents: manager.list(),
             jobs: listDashboardJobs(manager),
             mcp: {
