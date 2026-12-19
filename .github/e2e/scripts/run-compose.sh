@@ -196,7 +196,7 @@ JS
   if [[ -n "${KNOT_PASEO_CLI:-}" ]]; then
     paseo_cli="$KNOT_PASEO_CLI"
   else
-    npm install --prefix "$paseo_test_dir/cli" --no-fund --no-audit @getpaseo/cli@0.18.1
+    npm install --prefix "$paseo_test_dir/cli" --no-fund --no-audit @getpaseo/cli@0.22.1
     paseo_cli="$paseo_test_dir/cli/node_modules/.bin/paseo"
   fi
   PASEO_LISTEN="127.0.0.1:$E2E_PASEO_PORT" PASEO_RELAY_ENABLED=false PASEO_PASSWORD="$E2E_PASEO_PASSWORD" \

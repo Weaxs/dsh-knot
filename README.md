@@ -110,9 +110,9 @@ Saved entries for the retired direct Hermes, OpenClaw, and ACP kinds are skipped
 
 ### Paseo
 
-Run a Paseo daemon on the machine that runs the agents. For a same-host setup, use `ws://127.0.0.1:6767/ws`. For remote access, choose a [connection method](#transports). A Paseo address points to the daemon, not a harness HTTP API. Install, enable, and authenticate providers in Paseo before loading the list in Knot. [Paseo setup](https://github.com/getpaseo/paseo/blob/v0.18.1/README.md) · [Paseo provider setup](https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/providers.md)
+Run a Paseo daemon on the machine that runs the agents. For a same-host setup, use `ws://127.0.0.1:6767/ws`. For remote access, choose a [connection method](#transports). A Paseo address points to the daemon, not a harness HTTP API. Install, enable, and authenticate providers in Paseo before loading the list in Knot. [Paseo setup](https://github.com/getpaseo/paseo/blob/v0.22.1/README.md) · [Paseo provider setup](https://github.com/getpaseo/paseo/blob/v0.22.1/public-docs/providers.md)
 
-For Hermes, activate Paseo's bundled Hermes provider. For OpenClaw, add a custom ACP provider to Paseo that runs the official `openclaw acp` command. For a remote Gateway, add `--url` and `--token-file` to that provider's command in Paseo. [Paseo custom providers](https://github.com/getpaseo/paseo/blob/v0.18.1/docs/custom-providers.md) · [OpenClaw ACP setup](https://docs.openclaw.ai/cli/acp)
+For Hermes, activate Paseo's bundled Hermes provider. For OpenClaw, add a custom ACP provider to Paseo that runs the official `openclaw acp` command. For a remote Gateway, add `--url` and `--token-file` to that provider's command in Paseo. [Paseo custom providers](https://github.com/getpaseo/paseo/blob/v0.22.1/docs/custom-providers.md) · [OpenClaw ACP setup](https://docs.openclaw.ai/cli/acp)
 
 #### DeepSeek Harness through Paseo
 
@@ -128,7 +128,7 @@ On the daemon host, check that `dsh --profile acp --help` works. Merge this entr
 }
 ```
 
-Use **Find agents** on the Paseo connection and select **DeepSeek Harness**. Paseo launches the ACP process on that machine. To continue an existing dsh Web conversation, paste its server's launch link instead. See [Paseo ACP providers](https://github.com/getpaseo/paseo/blob/v0.22.0/docs/custom-providers.md#acp-providers).
+Use **Find agents** on the Paseo connection and select **DeepSeek Harness**. Paseo launches the ACP process on that machine. To continue an existing dsh Web conversation, paste its server's launch link instead. See [Paseo ACP providers](https://github.com/getpaseo/paseo/blob/v0.22.1/docs/custom-providers.md#acp-providers).
 
 ### Declarative configuration
 

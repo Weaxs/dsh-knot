@@ -1040,7 +1040,7 @@ describe('web UI host routes & schemastery Config', () => {
     },
   );
 
-  it('activates in real Cordis 4.1.0 and requires user confirmation for approvals and local release', async () => {
+  it('activates in real Cordis and requires user confirmation for approvals and local release', async () => {
     const root = new Context();
     const registeredTools: string[] = [];
     const registeredRoutes: string[] = [];
@@ -1096,7 +1096,7 @@ describe('web UI host routes & schemastery Config', () => {
     await fiber.dispose();
   });
 
-  it('activates the client entry in real Cordis 4.1.0 without locale injected and mounts main + sidebar slots', async () => {
+  it('activates the client entry in real Cordis without locale injected and mounts main + sidebar slots', async () => {
     const clientPlugin = await import('../src/client/index.js');
     const mod = createRequire(import.meta.url)('node:module') as {
       _load: (req: string, parent: unknown, isMain: boolean) => unknown;
