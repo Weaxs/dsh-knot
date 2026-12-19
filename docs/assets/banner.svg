@@ -25,8 +25,17 @@
 
   <!-- Left Emblem + Wordmark -->
   <g transform="translate(72, 74)">
-    <rect width="60" height="60" rx="14" fill="#1A2340" stroke="#FFFFFF" stroke-opacity="0.14"/>
-    <path transform="translate(9, 9) scale(1.75)" d="M7.4 13.5H6a3 3 0 0 1-3-3v-2a3 3 0 0 1 3-3h5.5a3 3 0 0 1 3 3v2a3 3 0 0 1-2.9 3M12.4 10.5a3 3 0 0 0-2.9 3v2a3 3 0 0 0 3 3H18a3 3 0 0 0 3-3v-2a3 3 0 0 0-3-3h-1.4" fill="none" stroke="#b6a1c4" stroke-width="1.75" stroke-linecap="round"/>
+    <svg width="60" height="60" viewBox="0 0 36 36">
+      <title>DSH Knot</title>
+      <defs>
+        <linearGradient id="ink" x2="1" y2="1">
+          <stop stop-color="#564CE1"/>
+          <stop offset="1" stop-color="#155EB4"/>
+        </linearGradient>
+      </defs>
+      <rect width="36" height="36" rx="10" fill="url(#ink)"/>
+      <path transform="translate(2.4 2.4) scale(1.3)" d="M9 15l-1 1a4.45 4.45 0 1 1 0-8l8 8a4.45 4.45 0 1 0 0-8l-1 1" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
+    </svg>
 
     <text x="80" y="38" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="38" font-weight="700" letter-spacing="-0.8">dsh-knot</text>
     <rect x="262" y="13" width="84" height="24" rx="12" fill="#4F7DF3" fill-opacity="0.18" stroke="#7C9BFF" stroke-opacity="0.45"/>
