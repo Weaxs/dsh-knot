@@ -76,7 +76,6 @@ interface AgentFormState {
   network: Network;
   source?: AgentSummary;
   editing: boolean;
-  manualKind?: boolean;
   manualId?: boolean;
   hasToken: boolean;
   clearToken: boolean;
@@ -84,8 +83,6 @@ interface AgentFormState {
   kind: 'dsh' | 'paseo';
   transport: 'direct' | 'local';
   endpoint: string;
-  host: string;
-  port: string;
   encryptedOverlay: boolean;
   token: string;
   model: string;
@@ -196,7 +193,7 @@ const DICTS: Record<string, Record<string, string>> = {
     rename: '重命名',
     newMessages: '↓ 新消息',
     connect: '连接并对话',
-    addressHint: '可粘贴 dsh 启动链接，令牌会自动填入下方。',
+    addressHint: '粘贴 Paseo 的 ws(s) 地址或 dsh Web 启动链接，自动识别。',
     'direct-transport': '直接连接',
     'local-transport': '本地连接',
     'gateway-health': '连接检测',
@@ -261,11 +258,10 @@ const DICTS: Record<string, Record<string, string>> = {
     headscaleHint: '使用已加入 Headscale 的节点域名或私网 IP，无需切换控制服务器。',
     wireguardHint: '填写隧道内的地址和端口，确认路由覆盖目标 IP。',
     lanHint: '填写局域网内可访问的 WSS / HTTPS 地址，普通局域网需要 TLS。',
-    localHint: '连接运行 dsh 的这台机器。留空端口使用默认值。',
+    localHint: '仅限本机地址。',
     machine: '使用已有连接',
     newMachine: '连接其他机器',
     editConnection: '编辑连接',
-    service: '服务',
     needDirectory: '填写远端已有的工作目录，再查找助手。',
     needPassword: '请填写公网服务的访问凭证。',
     renewPassword: '首次确认加密私网时，请重新输入连接凭证。',
@@ -273,8 +269,6 @@ const DICTS: Record<string, Record<string, string>> = {
     needOverlay: '请使用 TLS，或确认已通过加密私网连接。',
     unavailableProvider: '此助手在当前目录不可用，请重新查找助手。',
     fieldEndpoint: '服务地址',
-    fieldHost: '本机地址',
-    fieldPort: '本机网关端口（可选）',
     fieldEncryptedOverlay: '我已确认此地址通过加密私网连接（如 Tailscale、Headscale 或 WireGuard）',
     fieldToken: 'dsh 启动令牌',
     fieldTokenKeep: '地址不变时留空可保留原凭证',
@@ -364,7 +358,7 @@ const DICTS: Record<string, Record<string, string>> = {
     rename: 'Rename',
     newMessages: '↓ New messages',
     connect: 'Connect and chat',
-    addressHint: 'Paste a dsh launch link to fill in the token below.',
+    addressHint: 'Paste a Paseo WebSocket URL or a dsh Web launch link.',
     'direct-transport': 'Direct connection',
     'local-transport': 'Local connection',
     'gateway-health': 'Connection check',
@@ -429,11 +423,10 @@ const DICTS: Record<string, Record<string, string>> = {
     headscaleHint: 'Use an enrolled node name or private IP. Keep your existing control server.',
     wireguardHint: 'Use the tunnel address and port. Check the route to the destination IP.',
     lanHint: 'Use a WSS / HTTPS address reachable on the LAN. Ordinary LANs require TLS.',
-    localHint: 'Connect on the dsh host. Leave the port blank for the default.',
+    localHint: 'Use a loopback address on this machine.',
     machine: 'Use a saved connection',
     newMachine: 'Connect another machine',
     editConnection: 'Edit connection',
-    service: 'Service',
     needDirectory: 'Enter an existing directory on the remote host to find agents.',
     needPassword: 'Enter credentials for the public endpoint.',
     renewPassword: 'Re-enter credentials when first confirming a private route.',
@@ -441,8 +434,6 @@ const DICTS: Record<string, Record<string, string>> = {
     needOverlay: 'Use TLS or confirm the encrypted private route.',
     unavailableProvider: 'This agent is unavailable in this directory. Find agents again.',
     fieldEndpoint: 'Service URL',
-    fieldHost: 'Local host',
-    fieldPort: 'Local gateway port (optional)',
     fieldEncryptedOverlay:
       'I verified that this endpoint uses an encrypted private network (e.g. Tailscale, Headscale, or WireGuard)',
     fieldToken: 'dsh launch token',
@@ -789,7 +780,6 @@ body[data-ds-dark-theme] .dk-update strong { color:#ffb353; }
 .dk-modal .dk-muted:empty { display:none; }
 .dk-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; }
 .dk-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 500; color: var(--dk-text-2); }
-.dk-field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
 .dk-toast {
   position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 9999;
@@ -1058,7 +1048,6 @@ button.dk-agent-pick { flex-shrink: 0; height: 34px; color: var(--dk-text); }
   .dk-chat-rail { max-height: min(42vh, 280px); border-right: 0; border-bottom: 1px solid var(--dk-line); }
   .dk-chat-messages { padding: 18px 16px 24px; }
   .dk-chat-form { padding: 4px 14px 14px; }
-  .dk-field-row { grid-template-columns: 1fr; }
 }
 `;
 
@@ -1277,9 +1266,7 @@ function connectionFields(form: AgentFormState) {
     sourceId: form.source?.id,
     sourceRevision: form.source?.revision,
     transport: form.transport,
-    endpoint: form.transport === 'direct' ? form.endpoint.trim() : undefined,
-    host: form.transport === 'local' ? form.host.trim() : undefined,
-    port: form.transport === 'local' ? form.port.trim() : undefined,
+    endpoint: form.endpoint.trim(),
     encryptedOverlay: form.encryptedOverlay,
     token: form.token,
     clearToken: form.clearToken,
@@ -1288,7 +1275,7 @@ function connectionFields(form: AgentFormState) {
 
 function withEndpoint(form: AgentFormState, input: string): AgentFormState {
   const next = { ...form, endpoint: input, paseoProvider: '', encryptedOverlay: false, token: '', clearToken: false };
-  if (!input.trim()) return next;
+  if (!input.trim()) return { ...next, kind: form.editing ? form.kind : 'paseo' };
   try {
     const url = new URL(/^(https?|wss?):\/\//i.test(input.trim()) ? input.trim() : `http://${input.trim()}`);
     if (url.username || url.password || url.hash) return next;
@@ -1302,11 +1289,15 @@ function withEndpoint(form: AgentFormState, input: string): AgentFormState {
       next.endpoint = url.origin + url.pathname;
       next.token = token;
       next.clearToken = false;
-      if (form.kind !== 'dsh') next.model = '';
       next.kind = 'dsh';
-    } else if (!form.editing && !form.manualKind) {
-      next.kind = url.port === '18790' && !/^wss?:$/.test(url.protocol) ? 'dsh' : 'paseo';
+    } else if (/^wss?:\/\//i.test(input.trim())) {
+      next.kind = 'paseo';
+    } else if (/^https?:\/\//i.test(input.trim())) {
+      next.kind = /\/ws\/?$/.test(url.pathname) ? 'paseo' : 'dsh';
+    } else if (!form.editing) {
+      next.kind = url.port === '18790' ? 'dsh' : 'paseo';
     }
+    if (next.kind !== form.kind) next.model = '';
     if (!form.editing && !form.manualId) {
       next.id = isLoopbackEndpoint(url.hostname)
         ? [next.kind, url.port || defaultPortForKind(next.kind)].join('-')
@@ -3245,7 +3236,7 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
     } | null>(null);
     const catalogRequest = React.useRef<AbortController | null>(null);
     const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
-    const formAddress = (form?.transport === 'direct' ? form.endpoint : form?.host)?.trim();
+    const formAddress = form?.endpoint.trim();
     const privateRoute = form && ['tailscale', 'headscale', 'wireguard'].includes(form.network);
     const remote =
       form && !form.source && form.transport === 'direct' && formAddress && !isLoopbackEndpoint(formAddress);
@@ -3387,8 +3378,6 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
         kind: 'paseo',
         transport: 'direct',
         endpoint: '',
-        host: '',
-        port: '',
         encryptedOverlay: false,
         token: '',
         model: '',
@@ -3420,9 +3409,7 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
         id: agent.id,
         kind: agent.kind,
         transport,
-        endpoint: transport === 'direct' && agent.host ? formatDirectEndpoint(agent) : '',
-        host: agent.host ?? '127.0.0.1',
-        port: agent.port ? String(agent.port) : '',
+        endpoint: formatDirectEndpoint(agent),
         encryptedOverlay: agent.encryptedOverlay === true,
         token: '',
         model: agent.model ?? '',
@@ -3639,21 +3626,25 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
           agents.some((a) => a.id === form.id && a.kind === form.kind && formatDirectEndpoint(a) === form.endpoint)
         );
       const problem =
-        insecure && !privateRoute
-          ? 'needTls'
-          : showEncryptedOverlay && !form.encryptedOverlay
-            ? 'needOverlay'
-            : showEncryptedOverlay &&
-                form.hasToken &&
-                !form.clearToken &&
-                !form.token.trim() &&
-                !agents.some((a) => a.id === form.id && a.encryptedOverlay && formatDirectEndpoint(a) === form.endpoint)
-              ? 'renewPassword'
-              : requiresPassword
-                ? 'needPassword'
-                : paseo && !form.dshCwd.trim()
-                  ? 'needDirectory'
-                  : '';
+        local && !isLoopbackEndpoint(form.endpoint.trim())
+          ? 'localHint'
+          : insecure && !privateRoute
+            ? 'needTls'
+            : showEncryptedOverlay && !form.encryptedOverlay
+              ? 'needOverlay'
+              : showEncryptedOverlay &&
+                  form.hasToken &&
+                  !form.clearToken &&
+                  !form.token.trim() &&
+                  !agents.some(
+                    (a) => a.id === form.id && a.encryptedOverlay && formatDirectEndpoint(a) === form.endpoint,
+                  )
+                ? 'renewPassword'
+                : requiresPassword
+                  ? 'needPassword'
+                  : paseo && !form.dshCwd.trim()
+                    ? 'needDirectory'
+                    : '';
       const find = paseo && !form.paseoProvider && !visibleCatalog?.providers?.length;
       const patch = (changes: Partial<AgentFormState>) => {
         setFormError('');
@@ -3765,62 +3756,31 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
               : h(
                   'div',
                   { className: 'dk-fields' },
-                  h(
-                    'div',
-                    { className: 'dk-field-row' },
-                    select(
-                      'fieldTransport',
-                      form.network,
-                      networks.map((n) => [n, t(n)]),
-                      (value) => {
-                        const network = value as Network;
-                        patch({
-                          ...reset,
-                          network,
-                          transport: network === 'local' ? 'local' : 'direct',
-                          endpoint: '',
-                          host: '127.0.0.1',
-                          port: '',
-                          id: form.editing || form.manualId ? form.id : network === 'local' ? `${form.kind}-local` : '',
-                        });
-                      },
-                    ),
-                    select(
-                      'service',
-                      form.kind,
-                      [
-                        ['paseo', 'Paseo'],
-                        ['dsh', 'Remote DSH'],
-                      ],
-                      (value) =>
-                        patch({
-                          ...reset,
-                          kind: value as AgentFormState['kind'],
-                          manualKind: true,
-                          model: '',
-                          port: '',
-                          id: local && !form.manualId && !form.editing ? `${value}-local` : form.id,
-                        }),
-                    ),
+                  select(
+                    'fieldTransport',
+                    form.network,
+                    networks.map((n) => [n, t(n)]),
+                    (value) => {
+                      const network = value as Network;
+                      const kind = form.editing ? form.kind : 'paseo';
+                      const local = network === 'local';
+                      patch({
+                        ...reset,
+                        kind,
+                        network,
+                        transport: local ? 'local' : 'direct',
+                        endpoint: local ? (kind === 'paseo' ? 'ws://127.0.0.1:6767/ws' : 'http://127.0.0.1:18790') : '',
+                        id: form.editing || form.manualId ? form.id : local ? `${kind}-local` : '',
+                      });
+                    },
                   ),
                   h('div', { className: 'dk-hint' }, t(`${form.network}Hint`)),
-                  local
-                    ? h(
-                        'div',
-                        { className: 'dk-field-row' },
-                        field('fieldHost', { value: form.host, disabled: true }, () => {}),
-                        field(
-                          'fieldPort',
-                          { type: 'number', placeholder: defaultPortForKind(form.kind), value: form.port },
-                          (port) => patch({ ...reset, port }),
-                        ),
-                      )
-                    : field('fieldEndpoint', { value: form.endpoint, placeholder }, (endpoint) => {
-                        setFormError('');
-                        setCatalog(null);
-                        setForm((cur) => (cur ? withEndpoint(cur, endpoint) : null));
-                      }),
-                  !paseo ? h('div', { className: 'dk-muted' }, t('addressHint')) : null,
+                  field('fieldEndpoint', { value: form.endpoint, placeholder }, (endpoint) => {
+                    setFormError('');
+                    setCatalog(null);
+                    setForm((cur) => (cur ? withEndpoint(cur, endpoint) : null));
+                  }),
+                  h('div', { className: 'dk-muted' }, t('addressHint')),
                   showEncryptedOverlay
                     ? checkbox('fieldEncryptedOverlay', form.encryptedOverlay, (encryptedOverlay) =>
                         patch({ encryptedOverlay }),
@@ -3907,7 +3867,7 @@ function makeDashboard(React: ReactModule, ctx: ClientContext, primitives: ChatP
                   saving ||
                   loading ||
                   Boolean(problem) ||
-                  (!form.source && !local && !form.endpoint.trim()) ||
+                  (!form.source && !form.endpoint.trim()) ||
                   (!find && (!suggestedId(form).trim() || (paseo && !form.paseoProvider))),
                 onClick: () => void (find ? loadPaseoProviders() : saveAgentForm()),
               },

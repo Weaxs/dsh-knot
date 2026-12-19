@@ -1528,6 +1528,8 @@ describe('web UI host routes & schemastery Config', () => {
       const heading = findNode(dialog, (vnode) => vnode.type === 'h3')!;
       expect(dialog.props['aria-labelledby']).toBe(heading.props.id);
       expect(collectText(heading)).toContain('添加远端助手');
+      expect(collectText(dialog)).not.toContain('服务');
+      expect(collectText(dialog)).not.toContain('Remote DSH');
       const transport = findNode(dialog, (node) => node.type === 'select' && node.props.value === 'direct')!;
       expect(collectText(transport)).toEqual(
         expect.arrayContaining(['公网直连', 'Tailscale', 'Headscale', 'WireGuard', '局域网', '本机']),
@@ -1549,6 +1551,16 @@ describe('web UI host routes & schemastery Config', () => {
           expect(collectText(entered).join('')).toContain('WSS 或 HTTPS');
         } else expect(confirm?.props.checked).toBe(false);
       }
+      (transport.props.onChange as (event: unknown) => void)(fieldEvent('local'));
+      const localForm = await flush();
+      const localUrl = findNode(localForm, (node) => node.props.value === 'ws://127.0.0.1:6767/ws')!;
+      const enterLocal = (value: string) => (localUrl.props.onInput as (e: unknown) => void)(fieldEvent(value));
+      enterLocal('http://localhost:3080/?token=local-token');
+      const localDsh = await flush();
+      expect(findNode(localDsh, (node) => node.props.type === 'password')?.props.value).toBe('local-token');
+      expect(findButton(localDsh, '查找助手')).toBeUndefined();
+      enterLocal('https://remote.example');
+      expect(findButton(await flush(), '连接并对话')?.props.disabled).toBe(true);
       (transport.props.onChange as (event: unknown) => void)(fieldEvent('tailscale'));
       const tailForm = await flush();
       const endpoint = findNode(tailForm, (vnode) => vnode.props.placeholder === 'wss://my-vm.tailnet.ts.net/ws')!;
@@ -1576,6 +1588,10 @@ describe('web UI host routes & schemastery Config', () => {
       expect(overlayInput(await flush())?.props.checked).toBe(true);
       enterEndpoint('http://192.0.2.5:8642');
       expect(overlayInput(await flush())?.props.checked).toBe(false);
+      enterEndpoint('https://my-vm.tailnet.ts.net:8443');
+      expect(collectText(await flush())).toContain('dsh 启动令牌');
+      enterEndpoint('https://my-vm.tailnet.ts.net/ws');
+      expect(collectText(await flush())).toContain('Paseo 密码');
       enterEndpoint('http://localhost:18790/?token=example-token');
       const pasted = await flush();
       expect(findNode(pasted, (node) => node.props.type === 'password')?.props.value).toBe('example-token');

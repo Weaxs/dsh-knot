@@ -99,7 +99,7 @@ Then add the absolute repository directory through **Plugins → Add plugin** an
 > **Fastest path:** Prefer to let your server agent and local `dsh` agent handle installation, private networking, and verification automatically? Use the **[Connect a Remote Agent with Two Prompts](docs/TWO_PROMPT_SETUP.md)** guide — pick a network, copy Prompt 1 to the target host, and forward its handoff block with Prompt 2 to your local `dsh` agent.
 
 1. Open **Remote Agents / 远端助手** in the left sidebar of `dsh web`.
-2. Click **Add Agent** in the chat sidebar or settings. The form opens automatically on first use. Choose a saved Paseo connection or select a network and service below.
+2. Click **Add Agent** in the chat sidebar or settings. The form opens automatically on first use. Choose a saved Paseo connection or select a network. Knot recognizes the service from the address. Use a WebSocket URL for Paseo or an HTTP(S) launch link for dsh Web. HTTP(S) paths ending in `/ws` also select Paseo unless the link contains a launch token.
 3. For **Paseo**, enter the daemon URL, password and an existing working directory on that machine. Click **Find agents**, then select an available agent. Knot selects a sole result automatically. If another agent is still starting, refresh the list. For **Remote DSH**, paste the dsh Web launch URL. A single `token` query parameter moves into the masked credential field.
 4. Review the suggested agent ID and click **Connect and chat**. Knot checks the connection before saving. A failed check leaves the previous configuration in place. Retry a failed session list or edit the connection from chat.
 5. To add another harness on the same machine, use **Add Agent** from chat. Knot reuses the selected endpoint and credentials on the host. Each saved assistant has its own configuration and history. Later edits to one do not update the others.
@@ -113,6 +113,22 @@ Saved entries for the retired direct Hermes, OpenClaw, and ACP kinds are skipped
 Run a Paseo daemon on the machine that runs the agents. For a same-host setup, use `ws://127.0.0.1:6767/ws`. For remote access, choose a [connection method](#transports). A Paseo address points to the daemon, not a harness HTTP API. Install, enable, and authenticate providers in Paseo before loading the list in Knot. [Paseo setup](https://github.com/getpaseo/paseo/blob/v0.18.1/README.md) · [Paseo provider setup](https://github.com/getpaseo/paseo/blob/v0.18.1/public-docs/providers.md)
 
 For Hermes, activate Paseo's bundled Hermes provider. For OpenClaw, add a custom ACP provider to Paseo that runs the official `openclaw acp` command. For a remote Gateway, add `--url` and `--token-file` to that provider's command in Paseo. [Paseo custom providers](https://github.com/getpaseo/paseo/blob/v0.18.1/docs/custom-providers.md) · [OpenClaw ACP setup](https://docs.openclaw.ai/cli/acp)
+
+#### DeepSeek Harness through Paseo
+
+On the daemon host, check that `dsh --profile acp --help` works. Merge this entry into `agents.providers` in `$PASEO_HOME/config.json` (default `~/.paseo/config.json`), then restart the daemon.
+
+```json
+{
+  "dsh": {
+    "extends": "acp",
+    "label": "DeepSeek Harness",
+    "command": ["dsh", "--profile", "acp"]
+  }
+}
+```
+
+Use **Find agents** on the Paseo connection and select **DeepSeek Harness**. Paseo launches the ACP process on that machine. To continue an existing dsh Web conversation, paste its server's launch link instead. See [Paseo ACP providers](https://github.com/getpaseo/paseo/blob/v0.22.0/docs/custom-providers.md#acp-providers).
 
 ### Declarative configuration
 
