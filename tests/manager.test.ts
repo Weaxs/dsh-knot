@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PaseoConnectionError } from '../src/adapters/paseo.js';
 import { runDoctor } from '../src/doctor.js';
 import { AgentManager } from '../src/manager.js';
 import type { AgentAdapter, AgentConfig, AgentEvent, AgentJob } from '../src/types.js';
@@ -7,7 +8,7 @@ class FakeAdapter implements AgentAdapter {
   cancelled = false;
   constructor(
     readonly id: string,
-    readonly kind: AgentAdapter['kind'] = 'dsh',
+    readonly kind?: AgentAdapter['kind'],
   ) {}
   async health() {
     return { ok: true };
@@ -30,7 +31,7 @@ class FakeAdapter implements AgentAdapter {
   async close() {}
 }
 
-const config: AgentConfig = { id: 'remote', kind: 'dsh', transport: 'local' };
+const config: AgentConfig = { id: 'remote', kind: 'paseo', paseoProvider: 'dsh', dshCwd: '/work', transport: 'local' };
 
 class RunningAdapter extends FakeAdapter {
   override async *prompt(
@@ -45,6 +46,68 @@ class RunningAdapter extends FakeAdapter {
 }
 
 describe('AgentManager', () => {
+  it('records disconnects and recovery only for the current adapter', async () => {
+    const manager = new AgentManager([config], 10000, () => new FakeAdapter(config.id));
+    const adapter = manager.adapter(config.id);
+    manager.recordConnection(adapter);
+    const lastSuccessAt = manager.list()[0]?.connection.lastSuccessAt;
+    expect(lastSuccessAt).toBeGreaterThan(0);
+    manager.recordConnection(adapter, new PaseoConnectionError('Paseo connection closed'));
+    expect(manager.list()[0]?.connection).toMatchObject({ status: 'error', lastSuccessAt });
+    manager.recordConnection(adapter);
+    expect(manager.list()[0]?.connection.status).toBe('connected');
+    await manager.upsert({ ...config, model: 'another' });
+    manager.recordConnection(adapter, new PaseoConnectionError('ECONNRESET'));
+    expect(manager.list()[0]?.connection.status).toBe('unverified');
+    await manager.close();
+  });
+
+  it('clears a transport diagnostic after a successful read', async () => {
+    const adapter = new FakeAdapter(config.id);
+    const manager = new AgentManager([config], 10000, () => adapter);
+    vi.spyOn(adapter, 'health').mockRejectedValueOnce(new PaseoConnectionError('ECONNREFUSED'));
+    await runDoctor(manager);
+    expect(manager.list()[0]?.connection.status).toBe('error');
+    manager.recordConnection(adapter);
+    expect(manager.list()[0]?.connection.status).toBe('connected');
+    await manager.close();
+  });
+
+  it('keeps a failed provider check visible after a successful session read', async () => {
+    const manager = new AgentManager([config], 10000, () => new FakeAdapter(config.id));
+    const failed = {
+      name: 'gateway-health',
+      ok: false,
+      detail: 'The configured provider is unavailable on this Paseo daemon',
+    };
+    manager.recordDoctorResult(config, [failed]);
+    manager.recordConnection(manager.adapter(config.id));
+    expect(manager.list()[0]?.connection).toMatchObject({ status: 'error', error: failed.detail });
+    const adapter = manager.adapter(config.id);
+    manager.recordConnection(adapter, new PaseoConnectionError('Disconnected'));
+    manager.recordConnection(adapter);
+    expect(manager.list()[0]?.connection).toMatchObject({ status: 'error', error: failed.detail });
+    await manager.wait(manager.start(config.id, 'retry', undefined).id);
+    expect(manager.list()[0]?.connection.status).toBe('connected');
+    await manager.close();
+  });
+
+  it('preserves the adapter and the queue on an equivalent save', async () => {
+    const adapter = new RunningAdapter(config.id, 'paseo');
+    const close = vi.spyOn(adapter, 'close');
+    const manager = new AgentManager([config], 10000, () => adapter);
+    const revision = manager.list()[0]?.revision;
+    const active = manager.start(config.id, 'first', 'session', undefined, true);
+    await vi.waitFor(() => expect(active.text).toBe('partial reply'));
+    const queued = manager.start(config.id, 'second', 'session', undefined, true, undefined, true);
+    await manager.upsert({ ...config, encryptedOverlay: false });
+    expect(manager.list()[0]?.revision).toBe(revision);
+    expect(active.status).toBe('running');
+    expect(queued.status).toBe('queued');
+    expect(adapter.cancelled).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+    await manager.close();
+  });
   it('skips verification and persistence when a save was cancelled before admission', async () => {
     const adapter = new FakeAdapter(config.id);
     const health = vi.spyOn(adapter, 'health');
@@ -296,25 +359,21 @@ describe('AgentManager', () => {
     }
   });
 
-  it.each(['dsh', 'paseo'] as const)(
-    'keeps an exclusive %s session locked until a remote stop retry succeeds',
-    async (kind) => {
-      const adapter = new RunningAdapter(config.id, kind);
-      vi.spyOn(adapter, 'cancel').mockRejectedValueOnce(new Error('remote stop failed'));
-      const manager = new AgentManager([{ ...config, kind }], 10_000, () => adapter);
-      const job = manager.start(config.id, 'Hello', 'shared', undefined, true);
-      await vi.waitFor(() => expect(job.text).toBe('partial reply'));
-      await expect(manager.cancel(job.id)).rejects.toThrow('remote stop failed');
-      await manager.wait(job.id);
-      expect(manager.getCurrentJob(config.id, job.id)?.remoteStop).toBe('unconfirmed');
-      expect(() => manager.start(config.id, 'Next turn', 'shared', undefined, true)).toThrow(
-        /active or cancelling job/,
-      );
-      expect(await manager.cancel(job.id)).toMatchObject({ status: 'cancelled', text: 'partial reply' });
-      expect(manager.getCurrentJob(config.id, job.id)?.remoteStop).toBeUndefined();
-      await manager.close();
-    },
-  );
+  it('keeps a Paseo session locked until a remote stop retry succeeds', async () => {
+    const kind = 'paseo';
+    const adapter = new RunningAdapter(config.id, kind);
+    vi.spyOn(adapter, 'cancel').mockRejectedValueOnce(new Error('remote stop failed'));
+    const manager = new AgentManager([{ ...config, kind }], 10_000, () => adapter);
+    const job = manager.start(config.id, 'Hello', 'shared', undefined, true);
+    await vi.waitFor(() => expect(job.text).toBe('partial reply'));
+    await expect(manager.cancel(job.id)).rejects.toThrow('remote stop failed');
+    await manager.wait(job.id);
+    expect(manager.getCurrentJob(config.id, job.id)?.remoteStop).toBe('unconfirmed');
+    expect(() => manager.start(config.id, 'Next turn', 'shared', undefined, true)).toThrow(/active or cancelling job/);
+    expect(await manager.cancel(job.id)).toMatchObject({ status: 'cancelled', text: 'partial reply' });
+    expect(manager.getCurrentJob(config.id, job.id)?.remoteStop).toBeUndefined();
+    await manager.close();
+  });
 
   it('retains a timed-out job when a synchronous Stop failure leaves the session locked', async () => {
     class TimedApprovalAdapter extends RunningAdapter {
@@ -850,9 +909,14 @@ describe('AgentManager', () => {
 
     // If remote cancel fails during upsert, manual retry of cancel(job) still invokes gateway cancel
     let failingCancelAttempts = 0;
-    const dshCfg: AgentConfig = { id: 'dsh-reconfig', kind: 'dsh', transport: 'local' };
+    const dshCfg: AgentConfig = {
+      id: 'dsh-reconfig',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
+      transport: 'local',
+    };
     class FailingUpsertCancelAdapter implements AgentAdapter {
-      readonly kind = 'dsh' as const;
       constructor(readonly id: string) {}
       async health() {
         return { ok: true };
@@ -884,7 +948,13 @@ describe('AgentManager', () => {
 
     // After remove() fails remote cancel, retrying cancel(job) also rejects instead of falsely returning cancelled
     let failOnRemoveAttempts = 0;
-    const rmFailCfg: AgentConfig = { id: 'rm-fail', kind: 'dsh', transport: 'local' };
+    const rmFailCfg: AgentConfig = {
+      id: 'rm-fail',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
+      transport: 'local',
+    };
     class RemoveFailAdapter extends FailingUpsertCancelAdapter {
       override async cancel() {
         failOnRemoveAttempts++;
@@ -901,7 +971,13 @@ describe('AgentManager', () => {
 
     // While remove() is awaiting remote cancel, new jobs on that agent are immediately rejected
     let releaseRemoveCancel!: () => void;
-    const blockingCfg: AgentConfig = { id: 'blocking', kind: 'dsh', transport: 'local' };
+    const blockingCfg: AgentConfig = {
+      id: 'blocking',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
+      transport: 'local',
+    };
     class BlockingCancelAdapter extends FailingUpsertCancelAdapter {
       override async cancel() {
         await new Promise<void>((resolve) => {
@@ -1128,8 +1204,8 @@ describe('AgentManager', () => {
     await hugeManager.close();
   });
 
-  it('allows releasing an unconfirmed stop locally for native Hermes exclusive sessions', async () => {
-    class NativeStopFailureAdapter extends RunningAdapter {
+  it('allows releasing an unconfirmed stop locally for exclusive Paseo sessions', async () => {
+    class StopFailureAdapter extends RunningAdapter {
       override async *prompt(
         _sessionId: string | undefined,
         text?: string,
@@ -1142,7 +1218,7 @@ describe('AgentManager', () => {
         yield* super.prompt(_sessionId, text, signal);
       }
     }
-    const adapter = new NativeStopFailureAdapter(config.id, 'dsh');
+    const adapter = new StopFailureAdapter(config.id, 'paseo');
     vi.spyOn(adapter, 'cancel').mockRejectedValueOnce(new Error('Hermes remote stop is unconfirmed: timeout'));
     const manager = new AgentManager([config], 10_000, () => adapter);
     try {

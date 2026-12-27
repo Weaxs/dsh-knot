@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PaseoAdapter } from '../src/adapters/paseo.js';
+import { runDoctor } from '../src/doctor.js';
 import { AgentManager } from '../src/manager.js';
 
 const sdk = vi.hoisted(() => ({
@@ -14,7 +15,7 @@ const sdk = vi.hoisted(() => ({
   agent: {
     refresh: vi.fn(),
     send: vi.fn(),
-    timeline: { subscribe: vi.fn() },
+    timeline: { subscribe: vi.fn(), refetch: vi.fn() },
   },
   snapshot: vi.fn(),
   subscribeProviders: vi.fn(),
@@ -101,10 +102,163 @@ describe('Paseo adapter', () => {
     });
     try {
       await expect(adapter.listProviders()).resolves.toEqual([{ id: 'fixture', label: 'Test provider' }]);
+      await expect(adapter.listProviders(undefined, '/tmp', { includePending: true })).resolves.toContainEqual({
+        id: 'slow',
+        label: 'slow',
+        loading: true,
+      });
       await expect(adapter.health()).resolves.toMatchObject({ ok: true, provider: 'fixture' });
     } finally {
       await adapter.close();
     }
+  });
+
+  it('distinguishes a slow provider from an unreachable daemon', async () => {
+    const manager = new AgentManager([{ ...config, connectTimeoutMs: 100 }], 1000, () => adapter);
+    sdk.snapshot.mockResolvedValue({
+      cwd: '/tmp',
+      entries: [{ provider: 'fixture', enabled: true, status: 'loading' }],
+    });
+    try {
+      await runDoctor(manager);
+      manager.recordConnection(adapter);
+      expect(manager.list()[0]?.connection).toMatchObject({
+        status: 'error',
+        error: expect.stringContaining('still starting'),
+      });
+      sdk.snapshot.mockResolvedValue({
+        cwd: '/tmp',
+        entries: [{ provider: 'fixture', enabled: true, status: 'ready' }],
+      });
+      await runDoctor(manager);
+      expect(manager.list()[0]?.connection.status).toBe('connected');
+    } finally {
+      await manager.close();
+    }
+  });
+
+  it('shows the only provider while it starts without waiting for discovery', async () => {
+    sdk.snapshot.mockResolvedValue({ entries: [{ provider: 'dsh', enabled: true, status: 'loading' }] });
+    try {
+      expect(await adapter.listProviders(AbortSignal.timeout(200), '/tmp', { includePending: true })).toEqual([
+        { id: 'dsh', label: 'dsh', loading: true },
+      ]);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it('recovers message ids, bounded thoughts, redacted tools and errors', async () => {
+    sdk.agent.timeline.refetch.mockResolvedValue({
+      agentId: 's',
+      epoch: 'e',
+      entries: [
+        { seqStart: 1, item: { type: 'user_message', text: 'first', clientMessageId: 'sent' } },
+        { seqStart: 2, item: { type: 'reasoning', text: 'x'.repeat(16001) } },
+        {
+          seqStart: 3,
+          item: {
+            type: 'tool_call',
+            callId: 'call',
+            name: 'shell',
+            status: 'failed',
+            detail: { type: 'shell', command: 'echo fixture-password' },
+          },
+        },
+        { seqStart: 4, item: { type: 'error', message: 'denied fixture-password' } },
+        { seqStart: 5, item: { type: 'assistant_message', text: `${'x'.repeat(2000001)} done` } },
+      ],
+    });
+    try {
+      const { messages } = await adapter.getMessagePage('s');
+      expect(messages[0]).toMatchObject({ remoteMessageId: 'sent', text: 'first' });
+      expect(messages[1]?.thought?.length).toBeLessThanOrEqual(16000);
+      expect(messages[2]?.tools?.[0]?.inputPreview).toContain('echo');
+      expect(messages[3]?.error).toContain('denied');
+      expect(messages[4]?.text.length).toBeLessThanOrEqual(2000000);
+      expect(messages[4]?.text.endsWith(' done')).toBe(true);
+      sdk.agent.refresh.mockResolvedValue({ agent: { ...idleAgent, pendingPermissions: [{ id: 'waiting' }] } });
+      expect(await adapter.getMessagePage('s')).toMatchObject({ running: true, awaitingApproval: true });
+      expect(JSON.stringify(messages).includes('fixture-password')).toBe(false);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it('keeps partial output but cancels queued prompts when the owned turn fails', async () => {
+    sdk.agent.timeline.refetch.mockResolvedValue({ agentId: 's', entries: [], epoch: 'e' });
+    sdk.agent.send.mockImplementation((_text, { messageId }) => {
+      emit({ type: 'timeline', turnId: 'ours', item: { type: 'user_message', clientMessageId: messageId } });
+      emit({ type: 'timeline', turnId: 'ours', item: { type: 'assistant_message', text: 'partial output' } });
+    });
+    const manager = new AgentManager([config], 10000, () => adapter);
+    try {
+      const job = manager.start(config.id, 'begin', 's');
+      await vi.waitFor(() => expect(job.text).toBe('partial output'));
+      const queued = manager.start(config.id, 'next', 's', undefined, true, undefined, true);
+      emit({ type: 'turn_completed', turnId: 'previous' });
+      emit({ type: 'turn_failed', turnId: 'ours', error: 'model connection timed out (ECONNREFUSED)' });
+      await vi.waitFor(() => expect(job.status).toBe('failed'));
+      expect(job.text).toBe('partial output');
+      expect(job.remoteMessageId).toBe(sdk.agent.send.mock.calls[0]?.[1].messageId);
+      expect(queued.status).toBe('cancelled');
+      expect(sdk.agent.send).toHaveBeenCalledOnce();
+      expect(manager.list()[0]?.connection.status).toBe('connected');
+    } finally {
+      await manager.close();
+    }
+  });
+
+  it('distinguishes daemon socket failures from a model failure', async () => {
+    sdk.daemon.connect.mockRejectedValueOnce(new Error('Transport closed (code 1006)'));
+    const manager = new AgentManager([config], 10000, () => adapter);
+    try {
+      const job = await manager.wait(manager.start(config.id, 'first', undefined).id);
+      expect(job.status).toBe('failed');
+      expect(manager.list()[0]?.connection.status).toBe('error');
+    } finally {
+      await manager.close();
+    }
+  });
+
+  it('passes the session cursor and filters foreign providers on later pages', async () => {
+    sdk.list.mockResolvedValue({
+      entries: [
+        { agent: { ...idleAgent, id: 'a', status: 'running' } },
+        { agent: { ...idleAgent, provider: 'other', id: 'b' } },
+      ],
+      pageInfo: { nextCursor: 'third' },
+    });
+    const page = await adapter.listSessionPage('second');
+    expect(page.next).toBe('third');
+    expect(page.sessions).toMatchObject([{ id: 'a', running: true }]);
+    expect(sdk.list).toHaveBeenCalledWith(expect.objectContaining({ page: { limit: 100, cursor: 'second' } }));
+    await adapter.close();
+  });
+
+  it('reads owned history with stable ids and rejects foreign sessions before fetching', async () => {
+    sdk.agent.timeline.refetch.mockResolvedValue({
+      agentId: 's',
+      epoch: 'e',
+      hasOlder: true,
+      startCursor: { epoch: 'e', seq: 7 },
+      entries: [
+        { seqStart: 7, item: { type: 'user_message', text: 'first' } },
+        { seqStart: 8, item: { type: 'reasoning', text: 'thinking' } },
+        { seqStart: 9, item: { type: 'assistant_message', text: 'answer' } },
+      ],
+    });
+    const page = await adapter.getMessagePage('s');
+    expect(page.messages.map((m) => m.id)).toEqual(['e:7', 'e:8', 'e:9']);
+    expect(page.messages[1]?.thought).toBe('thinking');
+    await adapter.getMessagePage('s', page.before);
+    expect(sdk.agent.timeline.refetch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ direction: 'before', cursor: { epoch: 'e', seq: 7 } }),
+    );
+    sdk.agent.refresh.mockResolvedValue({ agent: { ...idleAgent, labels: {} } });
+    await expect(adapter.getMessagePage('s')).rejects.toThrow('Unknown Knot');
+    expect(sdk.agent.timeline.refetch).toHaveBeenCalledTimes(2);
+    await adapter.close();
   });
 
   it('releases a cancelled session list even when the SDK request is still pending', async () => {

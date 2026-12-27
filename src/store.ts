@@ -47,10 +47,7 @@ export function loadStoredState(file = defaultAgentsFile()): StoredKnotState {
 
 function storedAgents(entries: unknown[]): AgentConfig[] {
   // The retired kinds have no conversion. Other saved agents and MCP state can still load.
-  const agents = (entries as AgentConfig[]).filter((agent) => {
-    const kind: unknown = agent?.kind;
-    return kind !== 'hermes' && kind !== 'openclaw' && kind !== 'acp';
-  });
+  const agents = (entries as AgentConfig[]).filter((agent) => agent?.kind === 'paseo');
   return normalizeConfig({ agents }).agents;
 }
 

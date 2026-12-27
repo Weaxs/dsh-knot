@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DshAdapter } from '../src/adapters/dsh.js';
 import { PaseoAdapter } from '../src/adapters/paseo.js';
 import { normalizeConfig, raceAbort } from '../src/config.js';
 import { requireSecureGateway } from '../src/policy/auth.js';
@@ -13,14 +12,11 @@ describe('configuration and policy', () => {
     );
     await new Promise((resolve) => setImmediate(resolve));
   });
-  it.each([
-    ['dsh', DshAdapter],
-    ['paseo', PaseoAdapter],
-  ] as const)('refuses a credential from the environment over plain LAN for %s', async (kind, Adapter) => {
+  it('refuses a Paseo credential from the environment over plain LAN', async () => {
     vi.stubEnv('KNOT_TEST_GATEWAY_TOKEN', 'synthetic-test-credential');
-    const adapter = new Adapter('test', {
+    const adapter = new PaseoAdapter('test', {
       id: 'test',
-      kind,
+      kind: 'paseo',
       host: '192.0.2.5',
       transport: 'local',
       tokenEnv: 'KNOT_TEST_GATEWAY_TOKEN',
@@ -45,30 +41,51 @@ describe('configuration and policy', () => {
     expect(() => requireSecureGateway({ ...agent, host: 'gateway.test', tls: true })).not.toThrow();
   });
 
-  it('defaults to direct and assigns protocol ports', () => {
+  it('normalizes equivalent host and URL spellings alike', () => {
+    const normalized = (host: string) =>
+      normalizeConfig({
+        agents: [
+          { id: 'demo', kind: 'paseo', paseoProvider: 'dsh', dshCwd: '/work', host, tls: true, tokenEnv: 'DEMO' },
+        ],
+      }).agents[0];
+    expect(normalized('PASEO.Local')).toEqual(normalized('wss://paseo.local/ws'));
+    expect(normalized('0:0:0:0:0:0:0:1')).toEqual(normalized('wss://[::1]/ws'));
+  });
+  it('rejects direct DSH configurations', () => {
+    expect(() => normalizeConfig({ agents: [{ id: 'old', kind: 'dsh' as never, transport: 'local' }] })).toThrow(
+      /only Paseo/,
+    );
+  });
+  it('defaults to direct and assigns the Paseo port', () => {
     const value = normalizeConfig({
       agents: [
-        { id: 'remote-dsh', kind: 'dsh', host: 'dsh' },
+        { id: 'remote-dsh', kind: 'paseo', paseoProvider: 'dsh', dshCwd: '/work', host: 'dsh' },
         { id: 'paseo', kind: 'paseo', host: 'paseo', paseoProvider: 'hermes', dshCwd: '/repo' },
       ],
     });
     expect(value.agents.map((agent) => [agent.transport, agent.port])).toEqual([
-      ['direct', 18790],
+      ['direct', 6767],
       ['direct', 6767],
     ]);
   });
 
   it('rejects duplicate ids, invalid ports, and missing provider IDs or endpoints', () => {
-    expect(() => normalizeConfig({ agents: [{ id: 'x', kind: 'dsh' }] })).toThrow(/gateway endpoint/);
-    expect(() => normalizeConfig({ agents: [{ id: 'x', kind: 'dsh', transport: 'local', port: 0 }] })).toThrow(/port/);
+    expect(() =>
+      normalizeConfig({ agents: [{ id: 'x', kind: 'paseo', paseoProvider: 'dsh', dshCwd: '/work' }] }),
+    ).toThrow(/gateway endpoint/);
+    expect(() =>
+      normalizeConfig({
+        agents: [{ id: 'x', kind: 'paseo', paseoProvider: 'dsh', dshCwd: '/work', transport: 'local', port: 0 }],
+      }),
+    ).toThrow(/port/);
     expect(() => normalizeConfig({ agents: [{ id: 'x', kind: 'paseo', host: 'example.test' }] })).toThrow(
       /provider ID/,
     );
     expect(() =>
       normalizeConfig({
         agents: [
-          { id: 'x', kind: 'dsh', transport: 'local' },
-          { id: 'x', kind: 'dsh', transport: 'local' },
+          { id: 'x', kind: 'paseo', paseoProvider: 'dsh', dshCwd: '/work', transport: 'local' },
+          { id: 'x', kind: 'paseo', paseoProvider: 'dsh', dshCwd: '/work', transport: 'local' },
         ],
       }),
     ).toThrow(/duplicate/);
@@ -196,26 +213,43 @@ describe('configuration and policy', () => {
   it('parses Tailscale Serve HTTPS endpoints and defaults TLS direct ports to 443', () => {
     const value = normalizeConfig({
       agents: [
-        { id: 'ts-https', kind: 'dsh', transport: 'direct', host: 'https://aws-hermes.tail1234.ts.net' },
+        {
+          id: 'ts-https',
+          kind: 'paseo',
+          paseoProvider: 'dsh',
+          dshCwd: '/work',
+          transport: 'direct',
+          host: 'https://aws-hermes.tail1234.ts.net',
+        },
         {
           id: 'ts-prefix',
-          kind: 'dsh',
+          kind: 'paseo',
+          paseoProvider: 'dsh',
+          dshCwd: '/work',
           transport: 'direct',
           host: 'https://aws-hermes.tail1234.ts.net:8443/hermes/',
           port: 8642,
           tls: false,
           basePath: '/old',
         },
-        { id: 'tls-no-port', kind: 'dsh', transport: 'direct', host: 'aws-hermes.tail1234.ts.net', tls: true },
+        {
+          id: 'tls-no-port',
+          kind: 'paseo',
+          paseoProvider: 'dsh',
+          dshCwd: '/work',
+          transport: 'direct',
+          host: 'aws-hermes.tail1234.ts.net',
+          tls: true,
+        },
       ],
     });
     expect(value.agents[0]).toMatchObject({ host: 'aws-hermes.tail1234.ts.net', port: 443, tls: true });
-    expect(value.agents[0]?.basePath).toBeUndefined();
+    expect(value.agents[0]?.basePath).toBe('/ws');
     expect(value.agents[1]).toMatchObject({
       host: 'aws-hermes.tail1234.ts.net',
       port: 8443,
       tls: true,
-      basePath: '/hermes',
+      basePath: '/hermes/',
     });
     expect(value.agents[2]).toMatchObject({ host: 'aws-hermes.tail1234.ts.net', port: 443, tls: true });
   });

@@ -2,7 +2,7 @@
 
 ## Goals
 
-1. Let a dsh session run and continue tasks on Paseo agents and on remote dsh.
+1. Let a dsh session run and continue tasks on Paseo agents including remote dsh.
 2. Stream output, surface remote approvals, and cancel the owned turn.
 3. Let remote agents read and watch explicitly shared local dsh sessions through a separate MCP listener.
 4. Keep private connectivity and protocol handling behind adapters.
@@ -11,7 +11,6 @@
 
 ```text
 dsh tools / Remote Agents → AgentManager → Paseo SDK → Paseo daemon → registered provider
-                                        → DshAdapter        → dsh web HTTP RPC
 remote agent              → read-only MCP listener           → shared local dsh sessions
 ```
 
@@ -24,11 +23,13 @@ Adapters own message semantics. Transports own connectivity. Neither layer conta
 ```ts
 interface AgentAdapter {
   id: string;
-  kind: 'dsh' | 'paseo';
-  health(signal?): Promise<Record<string, unknown>>;
+  kind?: 'paseo';
+  health(signal?, onProviderLoading?): Promise<Record<string, unknown>>;
+  listSessionPage?(cursor?, signal?): Promise<{ sessions: AgentSession[]; next?: string }>;
+  getMessagePage?(sessionId, before?, signal?): Promise<MessagePage>;
   listSessions(signal?): Promise<AgentSession[]>;
   getSessionMessages?(sessionId: string, signal?): Promise<AgentTranscriptMessage[]>;
-  prompt(sessionId: string | undefined, text: string, signal?, options?: AgentPromptOptions): AsyncIterable<AgentEvent>;
+  prompt(sessionId: string | undefined, text: string, signal?): AsyncIterable<AgentEvent>;
   cancel(sessionId: string, signal?): Promise<void>;
   respond?(sessionId: string, requestId: string, choice: string, signal?): Promise<void>;
   close(): Promise<void>;
@@ -43,15 +44,11 @@ Knot connects directly to an authenticated Paseo daemon with `@getpaseo/client`.
 
 Knot subscribes to live timeline events before sending a prompt. It matches the user-message ID to the submitted prompt, follows the accepted turn's output, and treats its terminal event as confirmation. Permission responses use the daemon's acknowledgements. For stop, Knot checks the live agent and original turn ID before calling the daemon's cancel operation. Disconnect before terminal confirmation leaves the remote stop unconfirmed. Knot retains the original turn ID so Stop can reconnect and check that turn again. Active turns and unconfirmed stops share a 32-turn limit per connection. Confirming a stop or explicitly releasing the local session frees a slot. Paseo questions are answered with the daemon's structured approval response. Use Knot to drive turns on agents created by Knot. Paseo 0.22.1 exposes an agent-level stop and accepts new messages by agent ID, so a concurrent send from another Paseo client can race Knot's turn check.
 
-The pinned SDK's package root provides the catalog, agent handles, and timeline subscription. The adapter uses the same SDK's low-level client for create with a daemon-selected default model, acknowledgement of permission responses, and cancellation.
+The SDK supplies agent handles, the provider catalog and projected timeline pages. Before reading a timeline, Knot refreshes the agent and checks its provider and label. The browser merges older pages by timeline ID. Pending providers remain visible but cannot be selected. The low-level client handles agent creation with the daemon default model, permission acknowledgements and cancellation.
 
 ### Remote DSH
 
-The DSH adapter uses the native Web/API connection rather than the plugin's read-only MCP listener. `GET /connect?token=...&interactions=none` exchanges the launch token for an API Cookie. Calls then use the Connection envelope `{ type: 'client-request', rpcId, method: 'session/<method>', payload: { args } }` and check the nested `{ ok: true, value }` result.
-
-Session work uses `session/create`, optional `session/selectModel`, `session/prompt`, repeated `session/wait` calls while the Session is active, `session/list` for discovery, and `session/cancel` for cancellation. RPC arguments use the Remote method's parameter envelope (`request`, or `_request` for `session/list`). The adapter remembers requested-to-actual Session ID mappings so continuations prompt the existing Session instead of creating a new one. Assistant text is read only from durable `assistant/message.data.message.content` records; an empty wait output triggers a durable event read so model failures are reported instead of becoming empty successful jobs. The launch token and API Cookie are never logged.
-
-Remote deployments should keep the native listener on loopback behind a private proxy or configure a concrete bind IP and `--trusted-host` for a private network. The CI container uses a test-only Host-rewrite bridge to preserve that trust boundary.
+Register `dsh --profile acp` as a [custom Paseo provider](../README.md#deepseek-harness-through-paseo). The daemon launches the CLI in the requested directory. Knot passes the optional ACP model ID unchanged and uses the same timeline, session ownership and terminal events as other providers. A partial reply followed by a failed turn cannot advance the queue.
 
 ## Transports
 
@@ -59,11 +56,11 @@ Remote deployments should keep the native listener on loopback behind a private 
 
 `direct` uses an explicit gateway URL or a hostname and port. The Web UI records the network choice for editing. Public WSS, Tailscale, Headscale, WireGuard and LAN all use this transport. With Tailscale Serve, keep the gateway on loopback and use the HTTPS or WSS endpoint. See the [setup guide](../README.md#quick-start).
 
-The Web form verifies a replacement adapter before persisting it. Adding another provider from an existing Paseo connection uses the source ID and revision. The host takes the endpoint and credential configuration together from that source, ignoring client-supplied replacements. Each agent keeps its own ID and configuration.
+The Web form verifies a replacement adapter before persisting it. Adding another provider from an existing Paseo connection uses the source ID and revision. The host takes the endpoint and credential configuration together from that source, ignoring client-supplied replacements. Each agent keeps its own ID and configuration. Group edits use an explicit list of matching assistant IDs and revisions. The manager locks IDs in order, verifies replacements and writes them together. A stale edit or failed write leaves the existing adapters running. Equivalent settings preserve the adapter and revision.
 
 ### Local
 
-`local` uses `127.0.0.1` as the default host for both Paseo and Remote DSH.
+`local` uses `127.0.0.1` as the default host for Paseo.
 
 Both transports check the endpoint before sending gateway credentials. Outside loopback, HTTPS or WSS is required unless `encryptedOverlay: true` declares a verified, authenticated encrypted private route for that endpoint. Existing blocked entries remain editable. The [transport guide](../README.md#transports) covers setup and migration.
 
@@ -80,7 +77,9 @@ Both transports check the endpoint before sending gateway credentials. Outside l
 
 The originating Agent's `followup` receives a marked `source.kind: knot` message. Missing follow-up support does not fail the remote job.
 
-Before continuing a history-capable session, the manager gives the transcript read up to one second. The browser uses the job's own snapshot to merge a live turn with history. If the prior tail or matching next turn is uncertain, it keeps the observed turn visible separately. When an exclusive Remote Agents chat session already has a running turn, the user can opt in to queue up to 20 follow-up messages per session, with a 64 KiB UTF-8 limit per queued message. Queued turns start sequentially after the previous turn completes and are cancelled automatically if a preceding turn fails or is stopped. Removing a queued turn only succeeds before dispatch.
+Knot links jobs to Paseo user messages by their stable client message ID. Before continuing a history-capable session, the manager gives the transcript read up to one second. The browser uses the job's own snapshot to merge a live turn with history. If the prior tail or matching next turn is uncertain, it keeps the observed turn visible separately. When an exclusive Remote Agents chat session already has a running turn, the user can opt in to queue up to 20 follow-up messages per session, with a 64 KiB UTF-8 limit per queued message. Queued turns start sequentially after the previous turn completes and are cancelled automatically if a preceding turn fails or is stopped. Removing a queued turn only succeeds before dispatch.
+
+The panel shows a pending approval in Paseo when a remote turn outlives the local job. It never answers such a request automatically. The panel polls job summaries and requests changed job details for the visible conversation. The sharing view requests local sessions separately. Every granted ID remains visible even if the local list is incomplete. A grant must persist before activation. Revocation immediately ends access and watches. A failed write leaves a visible retry action until the new list persists.
 
 ## Reverse MCP endpoint
 
@@ -116,13 +115,7 @@ The current release has no `dsh_session_post` tool. Adding write access later re
 
 ## Validation and milestones
 
-Tests exercise provider discovery and configuration in the panel, job lifecycle, Remote DSH RPC, and MCP access. The [model-backed matrix](E2E.md) uses a real Paseo daemon for Hermes and OpenClaw.
-
-Remaining deployment milestones:
-
-1. Add persistent reconnect supervision and richer approval routing where each gateway supports it.
-2. Add a small sidebar status panel and Tailscale node discovery.
-3. Consider explicit write-enabled MCP sessions only after the read-only security boundary has been exercised.
+Tests cover provider discovery, configuration, job lifecycle, timeline recovery and MCP access. The [model-backed matrix](E2E.md) uses real Paseo daemons for Hermes, OpenClaw and DSH.
 
 ## Repository references
 

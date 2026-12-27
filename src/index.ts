@@ -16,20 +16,20 @@ export const Config = Schema.object({
   agents: Schema.array(
     Schema.object({
       id: Schema.string().required().description('Unique agent identifier (letters, digits, ., _, -).'),
-      kind: Schema.union(['dsh', 'paseo']).required().description('Target protocol adapter.'),
+      kind: Schema.const('paseo').default('paseo').description('Paseo daemon connection.'),
       transport: Schema.union(['direct', 'local']).description('Connectivity transport, defaults to direct.'),
       host: Schema.string().description('Target hostname or full HTTP(S)/WS(S) gateway endpoint URL.'),
-      port: Schema.number().description('Target TCP port (defaults per protocol, or 443 for HTTPS).'),
+      port: Schema.number().description('Paseo port for a bare hostname (6767, or 443 with TLS).'),
       tls: Schema.boolean().description('Use HTTPS/WSS for direct transport.'),
       encryptedOverlay: Schema.boolean().description(
         'Enable only if the gateway path uses an encrypted private network.',
       ),
-      basePath: Schema.string().description('HTTP path prefix or exact Gateway WebSocket path.'),
-      token: Schema.string().role('secret').description('Paseo daemon password or Remote DSH launch token.'),
+      basePath: Schema.string().description('Exact Paseo WebSocket path (default /ws).'),
+      token: Schema.string().role('secret').description('Paseo daemon password.'),
       tokenEnv: Schema.string().description('Optional environment variable fallback holding the token.'),
       model: Schema.string().description('Optional model override.'),
-      dshCwd: Schema.string().description('Working directory on the agent host.'),
-      paseoProvider: Schema.string().description('Provider ID registered on the Paseo daemon.'),
+      dshCwd: Schema.string().required().description('Working directory on the agent host.'),
+      paseoProvider: Schema.string().required().description('Provider ID registered on the Paseo daemon.'),
       connectTimeoutMs: Schema.number().description('Connection timeout in milliseconds.'),
     }),
   )
@@ -89,12 +89,10 @@ export async function apply(ctx: Context, input: PluginConfig = {}): Promise<voi
   });
 }
 
-export { DshAdapter } from './adapters/dsh.js';
 export { PaseoAdapter } from './adapters/paseo.js';
 export { normalizeConfig } from './config.js';
 export { runDoctor } from './doctor.js';
 export { AgentManager } from './manager.js';
 export { McpServer } from './mcp/server.js';
 export { redact, redactText } from './policy/redact.js';
-export { NodeHttpTransport, transportFor } from './transports/http.js';
 export type * from './types.js';

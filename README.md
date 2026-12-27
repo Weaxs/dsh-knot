@@ -20,20 +20,20 @@
 </p>
 
 <p align="center">
-  Connect <strong>DeepSeek Harness (dsh)</strong> directly with <strong>Paseo agents</strong>, including Hermes and OpenClaw, and remote <strong>dsh</strong> instances on the same host or over a private network, with a built-in dsh Web UI and read-only MCP session sharing.
+  Connect <strong>DeepSeek Harness (dsh)</strong> directly with <strong>Paseo agents</strong>, including Hermes, OpenClaw and remote <strong>dsh</strong>, on the same host or over a private network, with a built-in dsh Web UI and read-only MCP session sharing.
 </p>
 
 ---
 
 ## Highlights
 
-| Capability              | What you get                                                                                                      |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **Paseo**               | Discover ready providers on a Paseo daemon. Paseo owns agent processes and provider compatibility.                |
-| **Remote DSH**          | Connect to the native `dsh web` RPC API.                                                                          |
-| **Built-in dsh Web UI** | Chat with remote agents, browse sessions, review approvals, cancel jobs, and manage read-only MCP sharing.        |
-| **Read-only MCP**       | Share explicitly allow-listed local dsh sessions on a separate authenticated listener.                            |
-| **Live E2E**            | Model-backed checks cover Hermes and OpenClaw via Paseo, and Remote DSH. See the [transport matrix](docs/E2E.md). |
+| Capability              | What you get                                                                                                  |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------- |
+| **Paseo**               | Discover ready providers on a Paseo daemon. Paseo owns agent processes and provider compatibility.            |
+| **Remote DSH**          | Run DeepSeek Harness as an ACP provider on the Paseo daemon.                                                  |
+| **Built-in dsh Web UI** | Chat with remote agents, browse sessions, review approvals, cancel jobs, and manage read-only MCP sharing.    |
+| **Read-only MCP**       | Share explicitly allow-listed local dsh sessions on a separate authenticated listener.                        |
+| **Live E2E**            | Model-backed checks cover Hermes, OpenClaw and Remote DSH via Paseo. See the [transport matrix](docs/E2E.md). |
 
 ---
 
@@ -45,17 +45,17 @@ When loaded in `dsh web`, **dsh-knot** registers the **Remote Agents / 远端助
   <img src="docs/assets/dashboard-preview.png" alt="DSH Knot Web UI inside DeepSeek Harness" width="100%" />
 </p>
 
-- **Resume a conversation** by opening Remote Agents. Knot remembers the last agent and session in this tab while the agent configuration revision is unchanged. Select another agent to expand its conversations. Use the panel button to hide or show the list.
+- **Resume a conversation** by opening Remote Agents. Knot remembers the last agent and session in this browser for the same agent ID, endpoint, provider and workspace. Load additional sessions or older messages on demand. Search covers loaded sessions. The panel loads up to 2,000 entries per view. Select another agent to expand its conversations. Use the panel button to hide or show the list.
 - **Keep your place** when switching conversations. Unsent drafts and scroll positions stay in memory for up to 100 recent conversations. Scroll up to pause automatic scrolling, then choose **New messages** to jump to the latest reply.
-- **Organize conversations** with the **•••** button on a session row. Rename or pin conversations in this tab, or copy the remote session ID. Names and pins are tied to the connection revision and leave the remote session unchanged.
+- **Organize conversations** with the **•••** button on a session row. Rename or pin conversations in this browser, or copy the remote session ID. Names and pins are scoped to the same connection and workspace and leave the remote session unchanged.
 - **Send and retry**. The message appears immediately. If the host does not acknowledge it, retry the unchanged message to reuse its submission ID. The host deduplicates retries while it retains the job.
-- **Follow background work** from the sidebar icon. Blue means work is running, amber means approval is needed, green means a result is ready, and red indicates failure. While the icon is mounted outside the panel, it checks the local host every five seconds for job IDs and statuses only. Click a completion notification to open its conversation. The unread count remains after the notification disappears. Open Remote Agents to jump to a pending approval or unread result. Inside the panel, select a task to open its conversation. Approvals always require an explicit choice.
+- **Follow background work** from the sidebar icon. Blue means work is running, amber means approval is needed, green means a result is ready, and red indicates failure. While the icon is mounted outside the panel, it checks the local host every five seconds for job IDs and statuses only. Click a completion notification to open its conversation. The unread count remains after the notification disappears. Open Remote Agents to jump to a pending approval or unread result. Inside the panel, select a task to open its conversation. Approvals always require an explicit choice. If the host restarted during a remote turn, review any outstanding approval directly in Paseo.
 - **Agent settings** holds connection management, diagnostics and read-only sharing.
 - **Update Knot** from the new version badge in chat or Agent settings. It opens the installed package in Plugins, where you can review and apply the update. Older hosts without plugin navigation open GitHub Releases. While the panel is open, Knot checks the installed package name on npm in the background and falls back to npmmirror. Successful checks are cached for one hour. Git checkouts skip this check.
 - **Inspect connections**: Run `knot_doctor` across all configured agents or expand per-agent gateway checks.
-- Expand **Thinking** or **Activity** when the agent reports reasoning or tool activity. Queue follow-up messages while a turn is running (queued turns execute in order after the current turn completes and can be removed before dispatch). Reopen a listed remote session to continue it. The panel displays turns observed by Knot. To display reasoning from OpenClaw, enable reasoning visibility for the session. [OpenClaw reasoning settings](https://docs.openclaw.ai/tools/thinking#reasoning-visibility-reasoning)
+- Expand **Thinking** or **Activity** when the agent reports reasoning or tool activity. Queue follow-up messages while a turn is running (queued turns execute in order after the current turn completes and can be removed before dispatch). Reopen a listed remote session to continue it. The panel reads the Paseo timeline and refreshes running sessions, including after a local restart. Recent tasks and unsent drafts are local and temporary. To display reasoning from OpenClaw, enable reasoning visibility for the session. [OpenClaw reasoning settings](https://docs.openclaw.ai/tools/thinking#reasoning-visibility-reasoning)
 - Drag the divider beside the conversation history to resize it, or focus it and use the arrow keys. Double-click to reset.
-- **Control local sharing**: Toggle which local dsh sessions are visible over the separate read-only MCP listener.
+- **Control local sharing**: Review all shared IDs even when local sessions cannot be listed. Grants require a successful save. Revocation takes effect immediately. If saving fails, retry before restarting the host to keep the session private after restart.
 
 ---
 
@@ -99,14 +99,14 @@ Then add the absolute repository directory through **Plugins → Add plugin** an
 > **Fastest path:** Prefer to let your server agent and local `dsh` agent handle installation, private networking, and verification automatically? Use the **[Connect a Remote Agent with Two Prompts](docs/TWO_PROMPT_SETUP.md)** guide — pick a network, copy Prompt 1 to the target host, and forward its handoff block with Prompt 2 to your local `dsh` agent.
 
 1. Open **Remote Agents / 远端助手** in the left sidebar of `dsh web`.
-2. Click **Add Agent** in the chat sidebar or settings. The form opens automatically on first use. Choose a saved Paseo connection or select a network. Knot recognizes the service from the address. Use a WebSocket URL for Paseo or an HTTP(S) launch link for dsh Web. HTTP(S) paths ending in `/ws` also select Paseo unless the link contains a launch token.
-3. For **Paseo**, enter the daemon URL, password and an existing working directory on that machine. Click **Find agents**, then select an available agent. Knot selects a sole result automatically. If another agent is still starting, refresh the list. For **Remote DSH**, paste the dsh Web launch URL. A single `token` query parameter moves into the masked credential field.
-4. Review the suggested agent ID and click **Connect and chat**. Knot checks the connection before saving. A failed check leaves the previous configuration in place. Retry a failed session list or edit the connection from chat.
-5. To add another harness on the same machine, use **Add Agent** from chat. Knot reuses the selected endpoint and credentials on the host. Each saved assistant has its own configuration and history. Later edits to one do not update the others.
+2. Click **Add Agent**. Choose a saved connection, try the local daemon at `127.0.0.1:6767`, or select a network and enter the daemon URL. You can also copy the setup prompt and import the returned [JSON handoff](docs/TWO_PROMPT_SETUP.md).
+3. Enter the Paseo password separately and specify an existing workspace on the daemon host. Click **Find agents** and choose a ready provider. Refresh if a provider is still starting.
+4. Review the ID and click **Connect and chat**. Knot checks the connection before saving. On failure, retry or copy the diagnostic information from settings.
+5. A saved connection can serve multiple providers. Edits affect the selected assistant by default. To change the address or password for several assistants, review the listed names and opt into updating them together. A failed check keeps all original settings. Saving unchanged settings leaves active tasks alone. Confirm before interrupting active or queued tasks.
 
 Settings are stored in `$DSH_KNOT_STATE_DIR/agents.json` when set, otherwise in `$DSH_HOME/knot/agents.json` (default `~/.dsh/knot/agents.json`). The file has `0600` permissions.
 
-Saved entries for the retired direct Hermes, OpenClaw, and ACP kinds are skipped and dropped on the next state write. Recreate them as Paseo connections. Keep a copy of the original state file if you need to roll back to a version that uses the old connection kinds.
+Only `kind: paseo` is supported. Recreate direct connections in Paseo. Knot skips retired saved entries and drops them on the next write. Replace any obsolete entries in declarative configuration before starting.
 
 ### Paseo
 
@@ -128,7 +128,7 @@ On the daemon host, check that `dsh --profile acp --help` works. Merge this entr
 }
 ```
 
-Use **Find agents** on the Paseo connection and select **DeepSeek Harness**. Paseo launches the ACP process on that machine. To continue an existing dsh Web conversation, paste its server's launch link instead. See [Paseo ACP providers](https://github.com/getpaseo/paseo/blob/v0.22.1/docs/custom-providers.md#acp-providers).
+Use **Find agents** on the Paseo connection and select **DeepSeek Harness**. Paseo launches the ACP process on that machine. Only sessions created through this Paseo connection can be reopened. Existing `dsh web` conversations stay in dsh. For an explicit model, use the ACP model ID reported by dsh, for example `["openai","my-model"]`. See [Paseo ACP providers](https://github.com/getpaseo/paseo/blob/v0.22.1/docs/custom-providers.md#acp-providers).
 
 ### Declarative configuration
 
@@ -143,10 +143,12 @@ Use **Find agents** on the Paseo connection and select **DeepSeek Harness**. Pas
         paseoProvider: hermes
         dshCwd: /home/agent/work
       - id: dsh-remote
-        kind: dsh
+        kind: paseo
+        paseoProvider: dsh
+        dshCwd: /home/agent/work
         transport: direct
-        host: https://dsh-host.example-tailnet.ts.net
-        tokenEnv: DSH_GATEWAY_TOKEN
+        host: wss://dsh-host.example-tailnet.ts.net/ws
+        tokenEnv: DSH_KNOT_PASEO_PASSWORD
 ```
 
 The Paseo configuration accepts a provider ID, an optional model override, and the daemon password via `token` or `tokenEnv` (default `DSH_KNOT_PASEO_PASSWORD`). The provider's own credentials and launch settings belong in Paseo.
@@ -217,7 +219,7 @@ mcp_servers:
 
 ## Transports
 
-The picker guides setup over existing networks. It does not install VPN clients, open ports or change routes. Every harness uses the same Paseo client. Remote DSH uses its native HTTP API.
+The picker guides setup over existing networks. It does not install VPN clients, open ports or change routes. Every harness uses the same Paseo client.
 
 | Connection | Example Paseo address          | Setup                                                                                                                                                                   |
 | ---------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

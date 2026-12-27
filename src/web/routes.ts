@@ -1,8 +1,9 @@
+import { homedir } from 'node:os';
 import type { Context } from '@deepseek-ai/cordis';
-import { PaseoAdapter } from '../adapters/paseo.js';
-import { normalizeConfig, secret } from '../config.js';
+import { PaseoAdapter, PaseoConnectionError } from '../adapters/paseo.js';
+import { normalizeConfig, raceAbort, secret } from '../config.js';
 import { GatewayCheckError, runDoctor } from '../doctor.js';
-import type { AgentManager } from '../manager.js';
+import { type AgentManager, sameEffectiveConfig } from '../manager.js';
 import type { McpServer } from '../mcp/server.js';
 import type { SessionControllerLike } from '../mcp/session-service.js';
 import { redact, redactTextSegments } from '../policy/redact.js';
@@ -97,14 +98,35 @@ function dashboardJobs(manager: AgentManager): AgentJob[] {
   return jobs.filter((job, index) => index < 50 || jobPriority(job));
 }
 
-function listDashboardJobs(manager: AgentManager): AgentJob[] {
+function jobVersion(job: AgentJob): string {
+  return [job.sequence, job.updatedAt, job.outputVersion, job.status, job.remoteStop, job.queued].join('/');
+}
+
+function listDashboardJobs(manager: AgentManager, options: Record<string, unknown>): AgentJob[] {
   const jobs = dashboardJobs(manager);
-  const recent = jobs.slice(0, 50).map((job) => redactJob(manager, job));
-  const overflow = jobs.slice(50);
-  for (const { thought: _thought, timeline: _timeline, tools: _tools, ...job } of overflow) {
-    recent.push(redact({ ...job, text: '' }));
-  }
-  return recent;
+  return jobs.map((job) => {
+    const version = jobVersion(job);
+    const selected =
+      job.sessionId &&
+      job.agentId === options.agentId &&
+      job.sessionId === options.session &&
+      typeof options.revision === 'string' &&
+      manager.matchesRevision(job.agentId, options.revision);
+    if (selected && (options.known as Record<string, unknown> | undefined)?.[job.id] !== version)
+      return { ...redactJob(manager, job), version };
+    const { text: _text, thought: _thought, tools: _tools, timeline: _timeline, pendingApproval, ...summary } = job;
+    const safe = redact(summary);
+    return {
+      ...safe,
+      approval: Boolean(pendingApproval),
+      pendingApproval: options.settings === true ? redact(pendingApproval) : undefined,
+      prompt: safe.prompt?.slice(0, 120),
+      error: safe.error?.slice(0, 240),
+      text: '',
+      summary: true,
+      version,
+    };
+  });
 }
 
 async function parseBody(request: Request): Promise<Record<string, unknown>> {
@@ -148,6 +170,7 @@ export function registerWebRoutes(
     }
   };
 
+  let pendingRevocation = false;
   const mountAll = (targetCtx: Context) => {
     const conn =
       typeof (targetCtx as unknown as { get?: (name: string) => unknown }).get === 'function'
@@ -185,15 +208,18 @@ export function registerWebRoutes(
 
     register(WEB_ROUTES.state, async (request) => {
       try {
+        const options = await parseBody(request);
         const localSessions: Array<{ sessionId: string; title?: string; cwd?: string; shared: boolean }> = [];
         const allowed = new Set(mcp?.listAllowed() ?? []);
-        const currentSessions = resolveSessions();
+        let listUnavailable = false;
+        const currentSessions = mcp?.address && options.settings === true ? resolveSessions() : undefined;
         if (currentSessions) {
           try {
-            const listed = await currentSessions.list({}, request.signal);
-            for (const item of listed.items.slice(0, 100)) {
+            const signal = AbortSignal.any([request.signal, AbortSignal.timeout(2000)]);
+            const listed = await raceAbort(currentSessions.list({}, signal), signal);
+            for (const item of listed.items) {
               const id = String(item.sessionId ?? '');
-              if (!id) continue;
+              if (!id || (localSessions.length >= 100 && !allowed.has(id))) continue;
               localSessions.push(
                 redact({
                   sessionId: id,
@@ -204,19 +230,30 @@ export function registerWebRoutes(
               );
             }
           } catch {
-            /* session list failure should not break the control panel state */
+            // Preserve the ability to revoke grants even if the host cannot list sessions.
+            listUnavailable = true;
           }
+        }
+        if (options.settings === true) {
+          const visible = new Set(localSessions.map((row) => row.sessionId));
+          for (const sessionId of allowed) {
+            if (!visible.has(sessionId)) localSessions.push({ sessionId, shared: true });
+          }
+          localSessions.sort((a, b) => Number(b.shared) - Number(a.shared));
         }
         return jsonReply({
           ok: true,
           value: {
             version: VERSION,
+            localDirectory: homedir(),
             update: readUpdate(),
             agents: manager.list(),
-            jobs: listDashboardJobs(manager),
+            jobs: listDashboardJobs(manager, options),
             mcp: {
               enabled: Boolean(mcp?.address),
               address: mcp?.address ?? null,
+              pendingRevocation,
+              listUnavailable,
               allowSessions: [...allowed],
               localSessions,
             },
@@ -238,6 +275,19 @@ export function registerWebRoutes(
       }
     });
 
+    const checkRevision = (body: Record<string, unknown>, id: string) => {
+      if (
+        (manager.getConfig(id) !== undefined || body.revision !== undefined) &&
+        (typeof body.revision !== 'string' || !manager.matchesRevision(id, body.revision))
+      )
+        throw new Error('The gateway configuration changed. Reopen the editor.');
+    };
+    const guardActive = (body: Record<string, unknown>, id: string) => {
+      const active = manager.listJobs({ currentOnly: true }).filter((job) => job.agentId === id && jobPriority(job));
+      const confirmed = Array.isArray(body.confirmedJobIds) ? body.confirmedJobIds : [];
+      if (active.some((job) => !confirmed.includes(job.id)))
+        throw new Error('Active tasks would be interrupted. Confirm before replacing the connection.');
+    };
     const staleGateway = () => errorReply('The gateway configuration changed. Select the conversation again.', 409);
 
     register(WEB_ROUTES.ask, async (request) => {
@@ -270,14 +320,18 @@ export function registerWebRoutes(
 
     register(WEB_ROUTES.job, async (request) => {
       try {
-        const { agentId, revision, jobId } = await parseBody(request);
+        const { agentId, revision, jobId, known } = await parseBody(request);
         if (typeof agentId !== 'string' || typeof revision !== 'string' || typeof jobId !== 'string' || !jobId) {
           return errorReply('agentId, revision, and jobId are required', 400);
         }
         if (!manager.matchesRevision(agentId, revision)) return staleGateway();
         const job = manager.getCurrentJob(agentId, jobId);
+        if (job && known === jobVersion(job)) return jsonReply({ ok: true, value: null });
         return job
-          ? jsonReply({ ok: true, value: redactJob(manager, job) })
+          ? jsonReply({
+              ok: true,
+              value: { ...redactJob(manager, job), ...(known !== undefined ? { version: jobVersion(job) } : {}) },
+            })
           : errorReply('Job not found for this gateway', 404);
       } catch (error) {
         return errorReply(error instanceof Error ? error.message : String(error), 400);
@@ -325,6 +379,24 @@ export function registerWebRoutes(
       }
     });
 
+    async function readRemote<T>(
+      adapter: ReturnType<AgentManager['adapter']>,
+      request: Request,
+      read: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T> {
+      const timeout = AbortSignal.timeout(manager.getConfig(adapter.id)?.connectTimeoutMs ?? 15_000);
+      const signal = AbortSignal.any([request.signal, timeout]);
+      try {
+        const result = await raceAbort(read(signal), signal);
+        manager.recordConnection(adapter);
+        return result;
+      } catch (error) {
+        if (!request.signal.aborted)
+          manager.recordConnection(adapter, timeout.aborted ? new PaseoConnectionError('Gateway timed out') : error);
+        throw error;
+      }
+    }
+
     register(WEB_ROUTES.sessions, async (request) => {
       try {
         const body = await parseBody(request);
@@ -332,11 +404,17 @@ export function registerWebRoutes(
         if (!agentId) return errorReply('agentId is required', 400);
         if (typeof body.revision !== 'string') return errorReply('revision is required', 400);
         if (!manager.matchesRevision(agentId, body.revision)) return staleGateway();
-        const timeoutMs = manager.getConfig(agentId)?.connectTimeoutMs ?? 15_000;
-        const boundedSignal = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]);
-        const items = await manager.adapter(agentId).listSessions(boundedSignal);
+        const adapter = manager.adapter(agentId);
+        const cursor = body.cursor;
+        if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length > 2048))
+          return errorReply('Invalid session cursor');
+        const page = await readRemote(adapter, request, async (signal) => {
+          if (adapter.listSessionPage) return adapter.listSessionPage(cursor, signal);
+          if (cursor !== undefined) throw new Error('This gateway does not support pagination');
+          return { sessions: (await adapter.listSessions(signal)).slice(0, 100), next: undefined };
+        });
         if (!manager.matchesRevision(agentId, body.revision)) return staleGateway();
-        return jsonReply({ ok: true, value: { agentId, sessions: redact(items.slice(0, 100)) } });
+        return jsonReply({ ok: true, value: { agentId, sessions: redact(page.sessions), next: page.next } });
       } catch (error) {
         return errorReply(error instanceof Error ? error.message : String(error), 400);
       }
@@ -344,7 +422,9 @@ export function registerWebRoutes(
 
     register(WEB_ROUTES.sessionMessages, async (request) => {
       try {
-        const { agentId, revision, sessionId } = await parseBody(request);
+        const { agentId, revision, sessionId, before } = await parseBody(request);
+        if (before !== undefined && (typeof before !== 'string' || before.length > 2048))
+          return errorReply('Invalid history cursor');
         if (
           typeof agentId !== 'string' ||
           typeof revision !== 'string' ||
@@ -357,11 +437,21 @@ export function registerWebRoutes(
         if (!manager.matchesRevision(agentId, revision)) return staleGateway();
         const adapter = manager.adapter(agentId);
         if (!adapter.getSessionMessages) return errorReply('This gateway does not provide message history', 501);
-        const timeoutMs = manager.getConfig(agentId)?.connectTimeoutMs ?? 15_000;
-        const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]);
-        const messages = await adapter.getSessionMessages(sessionId, signal);
+        const page = await readRemote(adapter, request, async (signal) =>
+          adapter.getMessagePage
+            ? adapter.getMessagePage(sessionId, before, signal)
+            : { messages: await adapter.getSessionMessages!(sessionId, signal) },
+        );
         if (!manager.matchesRevision(agentId, revision)) return staleGateway();
-        return jsonReply({ ok: true, value: { messages: redact(messages) } });
+        const messages = page.messages.map((message) => ({ ...message }));
+        for (const field of ['text', 'thought'] as const) {
+          const parts = messages.filter((message) => message.role === 'assistant' && message[field]);
+          const safe = redactTextSegments(parts.map((message) => message[field]!));
+          parts.forEach((message, index) => {
+            message[field] = safe[index]!;
+          });
+        }
+        return jsonReply({ ok: true, value: { ...page, messages: redact(messages) } });
       } catch (error) {
         return errorReply(redact(error instanceof Error ? error.message : String(error)), 400);
       }
@@ -371,12 +461,27 @@ export function registerWebRoutes(
       try {
         if (!mcp?.address) return errorReply('MCP sharing is not enabled in plugin configuration', 400);
         const body = await parseBody(request);
+        if (body.retry === true && pendingRevocation) {
+          const allowSessions = mcp.listAllowed();
+          updateStoredState((state) => ({ ...state, allowSessions }));
+          pendingRevocation = false;
+          return jsonReply({ ok: true, value: { allowSessions } });
+        }
         const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
-        const allow = Boolean(body.allow);
-        if (!sessionId) return errorReply('sessionId is required', 400);
-        mcp.setAllowed(sessionId, allow);
-        const allowSessions = mcp.listAllowed();
+        const allow = body.allow;
+        if (typeof allow !== 'boolean' || !sessionId.trim())
+          return errorReply('sessionId and a boolean allow are required');
+        // Revocations must stop watches immediately. Grants take effect only after the write succeeds.
+        if (!allow && mcp.listAllowed().includes(sessionId)) {
+          mcp.setAllowed(sessionId, false);
+          pendingRevocation = true;
+        }
+        const allowed = new Set(mcp.listAllowed());
+        if (allow) allowed.add(sessionId);
+        const allowSessions = [...allowed];
         updateStoredState((state) => ({ ...state, allowSessions }));
+        pendingRevocation = false;
+        if (allow) mcp.setAllowed(sessionId, true);
         return jsonReply({ ok: true, value: { allowSessions } });
       } catch (error) {
         return errorReply(error instanceof Error ? error.message : String(error), 400);
@@ -434,7 +539,10 @@ export function registerWebRoutes(
           }
         }
         adapter = new PaseoAdapter(candidate.id, candidate);
-        return jsonReply({ ok: true, value: { providers: await adapter.listProviders(request.signal, cwd) } });
+        return jsonReply({
+          ok: true,
+          value: { providers: await adapter.listProviders(request.signal, cwd, { includePending: true }) },
+        });
       } catch (error) {
         return errorReply(error instanceof Error ? error.message : String(error));
       } finally {
@@ -452,13 +560,15 @@ export function registerWebRoutes(
           return errorReply('encryptedOverlay must be a boolean', 400);
         }
         await withAgentRouteLock(id, async () => {
+          checkRevision(body, id);
           const existing = manager.getConfig(id);
           if (body.create === true && existing) throw new Error('Agent ID already exists');
           const source = savedPaseo(body);
-          if (source && (existing || body.kind !== 'paseo')) throw new Error('Select a new Paseo agent ID');
+          if (source && (existing || (body.kind !== undefined && body.kind !== 'paseo')))
+            throw new Error('Select a new Paseo agent ID');
           const incomingToken = typeof body.token === 'string' ? body.token.trim() : '';
           const clearToken = body.clearToken === true;
-          const kind = (body.kind ?? existing?.kind) as AgentConfig['kind'];
+          if (body.kind !== undefined && body.kind !== 'paseo') throw new Error('Only Paseo connections are supported');
           const transport = (body.transport ?? existing?.transport ?? 'direct') as AgentConfig['transport'];
           const sameTransport = existing?.transport === transport;
           const endpointInput = typeof body.endpoint === 'string' ? body.endpoint.trim() : undefined;
@@ -489,7 +599,7 @@ export function registerWebRoutes(
             ...existing,
             network: (body.network ?? existing?.network) as AgentConfig['network'],
             id,
-            kind,
+            kind: 'paseo',
             transport,
             host: hostInput || undefined,
             port: resolvedPort,
@@ -498,17 +608,9 @@ export function registerWebRoutes(
             basePath: resolvedBasePath,
             model: typeof body.model === 'string' ? body.model.trim() || undefined : existing?.model,
             dshCwd: typeof body.dshCwd === 'string' ? body.dshCwd.trim() || undefined : existing?.dshCwd,
-            paseoProvider:
-              kind === 'paseo'
-                ? typeof body.paseoProvider === 'string'
-                  ? body.paseoProvider.trim()
-                  : existing?.paseoProvider
-                : undefined,
+            paseoProvider: typeof body.paseoProvider === 'string' ? body.paseoProvider.trim() : existing?.paseoProvider,
           };
-          if (
-            typeof body.model !== 'string' &&
-            (existing?.kind !== kind || existing?.paseoProvider !== candidate.paseoProvider)
-          )
+          if (typeof body.model !== 'string' && existing?.paseoProvider !== candidate.paseoProvider)
             delete candidate.model;
           for (const key of Object.keys(candidate) as Array<keyof AgentConfig>) {
             if (candidate[key] === undefined) delete candidate[key];
@@ -535,17 +637,50 @@ export function registerWebRoutes(
             normalized.token = clearToken ? '' : incomingToken;
             delete normalized.tokenEnv;
           }
-          await manager.upsert(
-            normalized,
+          const changes = [normalized];
+          const peers = body.peers;
+          if (peers !== undefined) {
+            if (!existing || !Array.isArray(peers) || peers.length > 32 || typeof body.revision !== 'string')
+              throw new Error('Invalid machine selection');
+            for (const peer of peers) {
+              const other = typeof peer?.id === 'string' ? manager.getConfig(peer.id) : undefined;
+              if (!other || !sameGateway(other, existing) || typeof peer.revision !== 'string')
+                throw new Error('Select assistants from the same machine');
+              checkRevision(peer, other.id);
+              // Keep the provider, model and workspace of each assistant. Never forward an old password to a new endpoint.
+              const next = {
+                ...normalized,
+                id: other.id,
+                paseoProvider: other.paseoProvider,
+                dshCwd: other.dshCwd,
+                model: other.model,
+                connectTimeoutMs: other.connectTimeoutMs,
+              };
+              if (unchanged && !clearToken && !incomingToken) {
+                next.token = other.token;
+                next.tokenEnv = other.tokenEnv;
+              }
+              changes.push(normalizeConfig({ agents: [next] }).agents[0]!);
+            }
+          }
+          await manager.upsertMany(
+            changes,
             () => {
               if (source) savedPaseo(body);
+              checkRevision(body, id);
+              if (Array.isArray(peers)) for (const peer of peers) checkRevision(peer, peer.id);
+              const ids = new Set(changes.map((item) => item.id));
+              for (const item of changes) {
+                const current = manager.getConfig(item.id);
+                if (current && !sameEffectiveConfig(current, item)) guardActive(body, item.id);
+              }
               updateStoredState((state) => ({
                 ...state,
-                agents: [...state.agents.filter((item) => item.id !== id), normalized],
-                deletedIds: state.deletedIds.filter((item) => item !== id),
+                agents: [...state.agents.filter((item) => !ids.has(item.id)), ...changes],
+                deletedIds: state.deletedIds.filter((item) => !ids.has(item)),
               }));
             },
-            body.verify === true ? request.signal : undefined,
+            body.verify === true || peers !== undefined ? request.signal : undefined,
           );
         });
         return jsonReply({ ok: true, value: { agents: manager.list() } });
@@ -562,7 +697,10 @@ export function registerWebRoutes(
         const id = typeof body.id === 'string' ? body.id.trim() : '';
         if (!id) return errorReply('id is required', 400);
         await withAgentRouteLock(id, async () => {
+          checkRevision(body, id);
           await manager.remove(id, () => {
+            checkRevision(body, id);
+            guardActive(body, id);
             updateStoredState((state) => ({
               ...state,
               agents: state.agents.filter((item) => item.id !== id),
