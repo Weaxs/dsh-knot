@@ -1957,15 +1957,17 @@ describe('web UI host routes & schemastery Config', () => {
         { id: 'earlier', role: 'user', text: 'repeated', remoteMessageId: 'other' },
         { id: 'older-reply', role: 'assistant', text: 'earlier answer' },
         { id: 'user', role: 'user', text: 'repeated', remoteMessageId: 'failed-user' },
-        { id: 'assistant', role: 'assistant', text: 'partial' },
+        { id: 'assistant', role: 'assistant', text: 'partial reply completed remotely' },
       ]);
       await vi.advanceTimersByTimeAsync(1600);
       for (const title of ['Failed task', 'Unavailable history']) {
         (findButton(await flush(), title)!.props.onClick as () => void)();
         const reopened = collectText(await flush());
         expect(reopened.join(' ')).toContain('turn failed');
-        expect(reopened.filter((text) => text === 'partial')).toHaveLength(1);
-        if (title === 'Failed task') expect(reopened.filter((text) => text === 'repeated')).toHaveLength(2);
+        if (title === 'Failed task') {
+          expect(reopened.filter((text) => text === 'repeated')).toHaveLength(2);
+          expect(reopened.filter((text) => text.startsWith('partial'))).toEqual(['partial reply completed remotely']);
+        } else expect(reopened.filter((text) => text === 'partial')).toHaveLength(1);
       }
       settledJobs.splice(-2);
       const sessionBtn = findButton(await flush(), 'Live session');

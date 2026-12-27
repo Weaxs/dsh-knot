@@ -92,13 +92,14 @@ export class AgentManager {
     for (const config of this.configs) this.adapters.set(config.id, this.factory(config));
   }
 
-  recordDoctorResult(config: AgentConfig, steps: DoctorStep[]): void {
+  recordDoctorResult(config: AgentConfig, steps: DoctorStep[]): AgentConnectionState {
+    const current = this.getConfig(config.id) === config && !this.reconfiguring.has(config.id);
     const failed = steps.find((step) => !step.ok);
     const state: AgentConnectionState = failed
       ? {
           status: 'error',
           checkedAt: Date.now(),
-          lastSuccessAt: this.connectionStates.get(config.id)?.lastSuccessAt,
+          lastSuccessAt: current ? this.connectionStates.get(config.id)?.lastSuccessAt : undefined,
           failedStep: failed.name,
           error: failed.detail,
           hint: failed.hint,
@@ -110,7 +111,7 @@ export class AgentManager {
           checkedAt: Date.now(),
           steps,
         };
-    if (this.getConfig(config.id) === config && !this.reconfiguring.has(config.id)) {
+    if (current) {
       const adapter = this.adapters.get(config.id);
       if (adapter && !failed?.transportFailure) {
         if (failed) this.providerFailures.set(adapter, state);
@@ -118,6 +119,7 @@ export class AgentManager {
       }
       this.connectionStates.set(config.id, state);
     }
+    return state;
   }
 
   recordConnection(adapter: AgentAdapter, error?: unknown): void {

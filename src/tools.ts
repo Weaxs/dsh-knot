@@ -17,18 +17,15 @@ export function registerTools(ctx: Context, manager: AgentManager): void {
       parameters: { health: { type: 'boolean', description: 'Also probe every agent gateway.' } },
       output,
       async execute(args, exec) {
-        if (!args.health) return plain({ agents: manager.list() });
-        const probes = new Map(
-          await Promise.all(
-            manager.configs.map(async (config) => {
-              const { health } = await probeAgent(manager, config, exec.signal);
-              return [config, health] as const;
-            }),
-          ),
+        const agents = manager.list();
+        if (!args.health) return plain({ agents });
+        const checked = await Promise.all(
+          agents.map(async (agent, index) => {
+            const { health, connection } = await probeAgent(manager, manager.configs[index]!, exec.signal);
+            return { ...agent, connection, health };
+          }),
         );
-        return plain({
-          agents: manager.list().map((agent, index) => ({ ...agent, health: probes.get(manager.configs[index]!) })),
-        });
+        return plain({ agents: checked });
       },
     }),
   );

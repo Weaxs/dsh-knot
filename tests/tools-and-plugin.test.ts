@@ -99,6 +99,28 @@ describe('plugin entry, tools and doctor', () => {
     expect(doctorResult.agents[0]?.steps.every((step) => step.ok)).toBe(true);
   });
 
+  it('pairs agent_list health with the revision probed during a concurrent edit', async () => {
+    const registered = new Map<string, any>();
+    const config: AgentConfig = { id: 'remote', kind: 'paseo', paseoProvider: 'dsh', dshCwd: '/first' };
+    const manager = new AgentManager([config], 10_000, (item) => new MockAdapter(item.id));
+    registerTools({ tools: { register: (tool: any) => registered.set(tool.name, tool) } } as any, manager);
+    const revision = manager.list()[0]!.revision;
+    let finish!: () => void;
+    const probe = new Promise<Record<string, unknown>>((resolve) => {
+      finish = () => resolve({ ok: true, id: config.id });
+    });
+    vi.spyOn(manager.adapter(config.id), 'health').mockReturnValueOnce(probe);
+    const pending = registered.get('agent_list').execute({ health: true }, { signal: new AbortController().signal });
+    await manager.upsert({ ...config, dshCwd: '/second' });
+    finish();
+    const result = await pending;
+    expect(result.agents).toMatchObject([
+      { revision, dshCwd: '/first', health: { ok: true }, connection: { status: 'connected' } },
+    ]);
+    expect(manager.list()[0]).toMatchObject({ dshCwd: '/second', connection: { status: 'unverified' } });
+    await manager.close();
+  });
+
   it('registers cleanup via ctx.effect and rejects MCP without sessionController', async () => {
     const cleanups: Array<() => Promise<void>> = [];
     const registered: string[] = [];

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 import { raceAbort } from '../../dist/config.js';
 import { AgentManager } from '../../dist/manager.js';
+import { toolInputPreview } from '../../dist/policy/redact.js';
 
 const mode = process.env.E2E_TRANSPORT ?? 'local';
 const protocol = process.env.E2E_PROTOCOL ?? 'paseo';
@@ -130,7 +131,12 @@ async function verify(kind) {
 
 function assertCompleted(job, marker, stage) {
   if (job.status !== 'completed') {
-    throw new Error(`${stage} failed with status ${job.status}`);
+    let reason = job.error ?? '';
+    for (const key of ['OPENAI_API_KEY', 'E2E_PASEO_PASSWORD', 'OPENCLAW_GATEWAY_TOKEN', 'TAILSCALE_AUTHKEY']) {
+      if (process.env[key]) reason = reason.replaceAll(process.env[key], '[REDACTED]');
+    }
+    const detail = toolInputPreview(reason)?.replace(/\s+/g, ' ');
+    throw new Error(`${stage} failed with status ${job.status}${detail ? ` (${detail})` : ''}`);
   }
   if (!job.text.includes(marker)) {
     throw new Error(`${stage} did not return the expected marker`);

@@ -918,6 +918,8 @@ export function makeChatThread(React: ReactModule, ctx: ClientContext, primitive
       const persistedError = persistedAssistant.findLast((item) => item.error)?.error;
       const persistedText = persistedAssistant.map((item) => item.text).join('');
       const liveIncludesHistory = !!job.text && !!persistedText && job.text.startsWith(persistedText);
+      const historyExtendsLive =
+        !!job.text && persistedText.length > job.text.length && persistedText.startsWith(job.text);
       const promptText = persistedUser?.text ?? job.prompt;
 
       const liveToolById = new Map<string, ToolActivitySummary>((job.tools ?? []).map((tool) => [tool.id, tool]));
@@ -946,7 +948,10 @@ export function makeChatThread(React: ReactModule, ctx: ClientContext, primitive
         if (!liveIncludesHistory && msg.text.trim()) persistedSegments.push({ kind: 'text', text: msg.text });
         for (const tool of msg.tools ?? []) persistedSegments.push({ kind: 'tool', tool });
       }
-      const mergedSegments = mergeTurnSegments(liveSegments, persistedSegments);
+      const mergedSegments = mergeTurnSegments(
+        historyExtendsLive ? liveSegments.filter((segment) => segment.kind !== 'text') : liveSegments,
+        persistedSegments,
+      );
 
       const contentParts: unknown[] = [];
       let pendingTools: ToolActivitySummary[] = [];

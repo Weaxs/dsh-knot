@@ -25,8 +25,8 @@ export async function runDoctor(
 
 export async function probeAgent(manager: AgentManager, config: AgentConfig, signal?: AbortSignal) {
   const result = await checkGateway(config, () => manager.adapter(config.id), signal);
-  manager.recordDoctorResult(config, result.steps);
-  return result;
+  const connection = manager.recordDoctorResult(config, result.steps);
+  return { ...result, connection };
 }
 
 function gatewayHint(detail: string): string {
