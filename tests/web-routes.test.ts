@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PaseoAdapter } from '../src/adapters/paseo.js';
+import { mergeTranscript } from '../src/client/chat.js';
 import * as plugin from '../src/index.js';
 
 import { apply, Config } from '../src/index.js';
@@ -26,7 +27,6 @@ import { NETWORKS } from '../src/types.js';
 import { registerWebRoutes, WEB_ROUTES } from '../src/web/routes.js';
 
 class StubAdapter implements AgentAdapter {
-  readonly kind = 'dsh' as const;
   responded?: string;
   cancelled = false;
   constructor(readonly id: string) {}
@@ -84,13 +84,48 @@ describe('web UI host routes & schemastery Config', () => {
     expect(parsed.agents).toEqual([]);
     expect(parsed.jobTimeoutMs).toBe(1_800_000);
     expect(parsed.mcp?.enabled).toBe(false);
-    expect(Config({ agents: [{ id: 'overlay', kind: 'dsh', encryptedOverlay: true }] }).agents?.[0]).toMatchObject({
+    expect(
+      Config({
+        agents: [{ id: 'overlay', kind: 'paseo', paseoProvider: 'dsh', dshCwd: '/work', encryptedOverlay: true }],
+      }).agents?.[0],
+    ).toMatchObject({
       encryptedOverlay: true,
     });
   });
 
+  it('keeps the loaded prefix as the live timeline moves and ignores stale pages', () => {
+    const row = (id: string) => ({ id, role: 'assistant' as const, text: id });
+    const tail = { messages: [row('b'), row('c')], before: 'b' };
+    const loaded = mergeTranscript(tail, { messages: [row('a'), row('b')], before: 'a' }, 'b');
+    const latest = mergeTranscript(loaded, { messages: [row('c'), row('d')], before: 'c' });
+    expect(latest.messages.map((item) => item.id)).toEqual(['a', 'b', 'c', 'd']);
+    expect(latest.before).toBe('a');
+    const full = { messages: Array.from({ length: 2000 }, (_, i) => row(String(i))), before: '0' };
+    const advanced = mergeTranscript(full, { messages: [row('1999'), row('2000')], before: '1999' });
+    expect(advanced.messages).toHaveLength(2000);
+    expect(advanced.messages[0]?.id).toBe('1');
+    expect(advanced.messages.at(-1)?.id).toBe('2000');
+    expect(
+      mergeTranscript(
+        { ...full, messages: full.messages.slice(1) },
+        { messages: [row('a'), row('b')], before: 'a' },
+        '0',
+      ).messages,
+    ).toHaveLength(2000);
+    const reset = { messages: [row('other')], before: 'new' };
+    expect(mergeTranscript(latest, reset)).toEqual(reset);
+    expect(mergeTranscript(reset, tail, 'a')).toEqual(reset);
+  });
+
   it('serves state, doctor, sessions, respond, cancel, and live mcp-share toggles', async () => {
-    const config: AgentConfig = { id: 'hermes-local', kind: 'dsh', transport: 'local', port: 8642 };
+    const config: AgentConfig = {
+      id: 'hermes-local',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
+      transport: 'local',
+      port: 8642,
+    };
     const adapter = new StubAdapter('hermes-local');
     const manager = new AgentManager([config], 10_000, () => adapter);
     mcp = new McpServer({ port: 0, token: 'secret-tok', allowSessions: [] }, sessionsController);
@@ -124,7 +159,8 @@ describe('web UI host routes & schemastery Config', () => {
       return (await res.json()) as any;
     };
 
-    const initial = await post(WEB_ROUTES.state);
+    const editing = (id: string) => ({ id, revision: manager.list().find((agent) => agent.id === id)!.revision });
+    const initial = await post(WEB_ROUTES.state, { settings: true });
     expect(initial.ok).toBe(true);
     expect(initial.value.agents).toHaveLength(1);
     expect(initial.value.agents[0].supportsSessionMessages).toBe(true);
@@ -133,6 +169,8 @@ describe('web UI host routes & schemastery Config', () => {
     expect(initial.value.mcp.localSessions[0].shared).toBe(false);
     expect(JSON.stringify(initial)).not.toContain('secret-tok');
 
+    expect((await post(WEB_ROUTES.agentSave, { id: config.id, model: 'stale' })).ok).toBe(false);
+    expect((await post(WEB_ROUTES.agentDelete, { id: config.id })).ok).toBe(false);
     const olderStop = {
       id: 'unconfirmed-stop',
       agentId: config.id,
@@ -150,24 +188,48 @@ describe('web UI host routes & schemastery Config', () => {
         status: 'completed' as const,
         createdAt: 2,
         updatedAt: 2,
-        text: 'finished',
+        text: 'finished'.repeat(2500),
       })),
       olderStop,
       { ...olderStop, id: 'released-stop', remoteStop: 'unconfirmed-released' },
     ]);
     try {
       const state = await post(WEB_ROUTES.state);
+      const list = vi.spyOn(sessionsController, 'list');
+      const summary = await post(WEB_ROUTES.state, { settings: false });
+      expect(summary.value.jobs).toHaveLength(50);
+      expect(JSON.stringify(summary).length).toBeLessThan(20000);
+      expect(JSON.stringify(summary)).not.toContain('finished');
+      expect(list).not.toHaveBeenCalled();
+      list.mockRestore();
       const activity = await post(WEB_ROUTES.activity);
       expect(activity.value).toContainEqual({ id: 'recent-0', status: 'completed', approval: false });
       expect(JSON.stringify(activity)).not.toContain('finished');
       expect(JSON.stringify(activity)).not.toContain('remote-1');
       expect(state.value.jobs).toHaveLength(50);
-      expect(state.value.jobs[0]).toEqual(olderStop);
+      expect(state.value.jobs[0]).toMatchObject(olderStop);
       expect(state.value.jobs).not.toContainEqual(expect.objectContaining({ id: 'released-stop' }));
     } finally {
       jobList.mockRestore();
     }
 
+    const approval = vi.spyOn(manager, 'listJobs').mockReturnValue([
+      {
+        ...olderStop,
+        remoteStop: undefined,
+        status: 'running',
+        pendingApproval: { requestId: 'approval', choices: ['deny'], text: 'a'.repeat(80000) },
+      },
+    ]);
+    try {
+      const brief = await post(WEB_ROUTES.state);
+      expect(brief.value.jobs[0].approval).toBe(true);
+      expect(JSON.stringify(brief).length).toBeLessThan(5000);
+      const settings = await post(WEB_ROUTES.state, { settings: true });
+      expect(settings.value.jobs[0].pendingApproval.requestId).toBe('approval');
+    } finally {
+      approval.mockRestore();
+    }
     const queuedJobs: AgentJob[] = Array.from({ length: 60 }, (_, index) => ({
       id: `queued-${index}`,
       agentId: config.id,
@@ -182,7 +244,7 @@ describe('web UI host routes & schemastery Config', () => {
     const overflowingList = vi.spyOn(manager, 'listJobs').mockReturnValue([...queuedJobs, olderStop]);
     try {
       const state = await post(WEB_ROUTES.state);
-      expect(state.value.jobs).toEqual([olderStop, ...queuedJobs]);
+      expect(state.value.jobs).toMatchObject([olderStop, ...queuedJobs]);
     } finally {
       overflowingList.mockRestore();
     }
@@ -257,6 +319,15 @@ describe('web UI host routes & schemastery Config', () => {
       queue: true,
     });
     expect(queued).toMatchObject({ ok: true, value: { status: 'queued', queued: true, prompt: 'queued turn' } });
+    const runningSave = await post(WEB_ROUTES.agentSave, { id: config.id, revision, model: 'different' });
+    expect(runningSave).toMatchObject({ ok: false, error: expect.stringMatching(/interrupt/) });
+    expect(manager.get(queued.value.id).queued).toBe(true);
+    const detail = await post(WEB_ROUTES.job, { agentId: config.id, revision, jobId: asked.value.id, known: '' });
+    expect(detail.value.version).toBeTruthy();
+    expect(
+      (await post(WEB_ROUTES.job, { agentId: config.id, revision, jobId: asked.value.id, known: detail.value.version }))
+        .value,
+    ).toBeNull();
     const staleRemoval = await post(WEB_ROUTES.cancel, { jobId: asked.value.id, queuedOnly: true });
     expect(staleRemoval).toEqual({ ok: false, error: 'The message is no longer queued' });
     expect(manager.get(queued.value.id).queued).toBe(true);
@@ -289,12 +360,13 @@ describe('web UI host routes & schemastery Config', () => {
 
     const saved = await post(WEB_ROUTES.agentSave, {
       id: 'hermes-second',
-      kind: 'dsh',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
       transport: 'direct',
       host: '100.64.0.2',
       tls: true,
       token: 'per-agent-secret-token',
-      dshCwd: '/work',
     });
     expect(saved.ok).toBe(true);
     expect(saved.value.agents.map((a: any) => [a.id, a.hasToken, a.tls])).toContainEqual(['hermes-second', true, true]);
@@ -302,8 +374,10 @@ describe('web UI host routes & schemastery Config', () => {
 
     // Editing without changing token or advanced fields preserves both
     const edited = await post(WEB_ROUTES.agentSave, {
-      id: 'hermes-second',
-      kind: 'dsh',
+      ...editing('hermes-second'),
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
       transport: 'direct',
       model: 'deepseek-chat',
     });
@@ -380,20 +454,44 @@ describe('web UI host routes & schemastery Config', () => {
       });
       expect(manager.list().find((a) => a.id === sibling.id)?.connection.status).toBe('connected');
       expect((await post(WEB_ROUTES.agentSave, sibling)).ok).toBe(false);
-      await post(WEB_ROUTES.agentSave, { id: sibling.id, model: 'codex-only' });
-      await post(WEB_ROUTES.agentSave, { id: sibling.id, paseoProvider: 'codex' });
+      await post(WEB_ROUTES.agentSave, { ...editing(sibling.id), model: 'codex-only' });
+      await post(WEB_ROUTES.agentSave, { ...editing(sibling.id), paseoProvider: 'codex' });
       expect(manager.getConfig(sibling.id)?.model).toBe('codex-only');
-      await post(WEB_ROUTES.agentSave, { id: sibling.id, paseoProvider: 'hermes' });
+      await post(WEB_ROUTES.agentSave, { ...editing(sibling.id), paseoProvider: 'hermes' });
       expect(manager.getConfig(sibling.id)?.model).toBeUndefined();
       const previous = manager.getConfig(sibling.id);
       const health = vi.spyOn(adapter, 'health').mockRejectedValueOnce(new Error('rejected daemon-password'));
-      const failed = await post(WEB_ROUTES.agentSave, { id: sibling.id, verify: true, dshCwd: '/bad' });
+      const failed = await post(WEB_ROUTES.agentSave, { ...editing(sibling.id), verify: true, dshCwd: '/bad' });
       health.mockRestore();
       expect(failed.ok).toBe(false);
       expect(failed.step).toMatchObject({ name: 'gateway-health', ok: false, hint: expect.any(String) });
       expect(JSON.stringify(failed)).not.toContain('daemon-password');
       expect(manager.getConfig(sibling.id)).toBe(previous);
-      await post(WEB_ROUTES.agentDelete, { id: sibling.id });
+      const group = {
+        id: source.sourceId,
+        revision: source.sourceRevision,
+        token: 'new-password',
+        peers: [{ id: sibling.id, revision: manager.list().find((a) => a.id === sibling.id)!.revision }],
+      };
+      const check = vi
+        .spyOn(adapter, 'health')
+        .mockResolvedValueOnce({ ok: true })
+        .mockRejectedValueOnce(new Error('Unavailable'));
+      expect((await post(WEB_ROUTES.agentSave, group)).ok).toBe(false);
+      check.mockRestore();
+      for (const id of [source.sourceId, sibling.id]) {
+        expect(manager.getConfig(id)?.token).toBe('daemon-password');
+        expect(loadStoredState().agents.find((a) => a.id === id)?.token).toBe('daemon-password');
+      }
+      const updated = await post(WEB_ROUTES.agentSave, group);
+      expect(updated.ok).toBe(true);
+      expect(JSON.stringify(updated)).not.toContain('new-password');
+      for (const id of [source.sourceId, sibling.id]) {
+        expect(manager.getConfig(id)?.token).toBe('new-password');
+        expect(loadStoredState().agents.find((a) => a.id === id)?.token).toBe('new-password');
+      }
+      expect((await post(WEB_ROUTES.agentSave, group)).ok).toBe(false);
+      await post(WEB_ROUTES.agentDelete, editing(sibling.id));
     } finally {
       providers.mockRestore();
     }
@@ -401,7 +499,9 @@ describe('web UI host routes & schemastery Config', () => {
     const overlayId = 'hermes-overlay';
     const overlaySaved = await post(WEB_ROUTES.agentSave, {
       id: overlayId,
-      kind: 'dsh',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
       endpoint: 'http://100.64.0.3:8642',
       token: 'overlay-gateway-token',
       encryptedOverlay: true,
@@ -411,15 +511,15 @@ describe('web UI host routes & schemastery Config', () => {
       encryptedOverlay: true,
     });
     expect(loadStoredState().agents.find((a) => a.id === overlayId)?.encryptedOverlay).toBe(true);
-    expect((await post(WEB_ROUTES.agentSave, { id: overlayId, model: 'deepseek-chat' })).ok).toBe(true);
+    expect((await post(WEB_ROUTES.agentSave, { ...editing(overlayId), model: 'deepseek-chat' })).ok).toBe(true);
     expect(manager.getConfig(overlayId)?.encryptedOverlay).toBe(true);
-    expect((await post(WEB_ROUTES.agentSave, { id: overlayId, encryptedOverlay: 'true' })).ok).toBe(false);
-    expect((await post(WEB_ROUTES.agentSave, { id: overlayId, encryptedOverlay: false })).ok).toBe(true);
+    expect((await post(WEB_ROUTES.agentSave, { ...editing(overlayId), encryptedOverlay: 'true' })).ok).toBe(false);
+    expect((await post(WEB_ROUTES.agentSave, { ...editing(overlayId), encryptedOverlay: false })).ok).toBe(true);
     expect(manager.getConfig(overlayId)).toMatchObject({ encryptedOverlay: false, token: 'overlay-gateway-token' });
-    expect((await post(WEB_ROUTES.agentSave, { id: overlayId, encryptedOverlay: true })).ok).toBe(true);
+    expect((await post(WEB_ROUTES.agentSave, { ...editing(overlayId), encryptedOverlay: true })).ok).toBe(true);
     expect(manager.getConfig(overlayId)).toMatchObject({ encryptedOverlay: true, token: 'overlay-gateway-token' });
     const changedOverlay = await post(WEB_ROUTES.agentSave, {
-      id: overlayId,
+      ...editing(overlayId),
       endpoint: 'http://192.0.2.5:8642',
       token: 'new-gateway-token',
     });
@@ -430,11 +530,13 @@ describe('web UI host routes & schemastery Config', () => {
       token: 'new-gateway-token',
     });
 
-    vi.stubEnv('DSH_GATEWAY_TOKEN', 'ambient-secret');
+    vi.stubEnv('DSH_KNOT_PASEO_PASSWORD', 'ambient-secret');
     // Switching gateways clears the saved token and suppresses the ambient fallback.
     const cleared = await post(WEB_ROUTES.agentSave, {
-      id: 'hermes-second',
-      kind: 'dsh',
+      ...editing('hermes-second'),
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
       transport: 'local',
     });
     expect(cleared.ok).toBe(true);
@@ -444,7 +546,12 @@ describe('web UI host routes & schemastery Config', () => {
 
     // Deleting an agent records a tombstone in deletedIds and aborts in-flight jobs
     const activeJob = manager.start('hermes-local', 'in-flight', undefined);
-    const deleted = await post(WEB_ROUTES.agentDelete, { id: 'hermes-local' });
+    expect((await post(WEB_ROUTES.agentDelete, editing('hermes-local'))).ok).toBe(false);
+    const stop = { ...editing('hermes-local'), confirmedJobIds: [activeJob.id] };
+    const late = manager.start('hermes-local', 'started during save', undefined);
+    expect((await post(WEB_ROUTES.agentDelete, stop)).ok).toBe(false);
+    expect(manager.get(late.id).status).toBe('running');
+    const deleted = await post(WEB_ROUTES.agentDelete, { ...stop, confirmedJobIds: [activeJob.id, late.id] });
     expect(deleted.ok).toBe(true);
     expect(deleted.value.agents.map((a: any) => a.id)).not.toContain('hermes-local');
     expect(manager.get(activeJob.id).status).toBe('cancelled');
@@ -452,8 +559,20 @@ describe('web UI host routes & schemastery Config', () => {
 
     // Concurrent saves preserve both agents without clobbering each other
     const [s1, s2] = await Promise.all([
-      post(WEB_ROUTES.agentSave, { id: 'concurrent-a', kind: 'dsh', transport: 'local' }),
-      post(WEB_ROUTES.agentSave, { id: 'concurrent-b', kind: 'dsh', transport: 'local' }),
+      post(WEB_ROUTES.agentSave, {
+        id: 'concurrent-a',
+        kind: 'paseo',
+        paseoProvider: 'dsh',
+        dshCwd: '/work',
+        transport: 'local',
+      }),
+      post(WEB_ROUTES.agentSave, {
+        id: 'concurrent-b',
+        kind: 'paseo',
+        paseoProvider: 'dsh',
+        dshCwd: '/work',
+        transport: 'local',
+      }),
     ]);
     expect(s1.ok).toBe(true);
     expect(s2.ok).toBe(true);
@@ -464,13 +583,17 @@ describe('web UI host routes & schemastery Config', () => {
     // An endpoint URL owns the port, including when switching from an older HTTP endpoint.
     const oldEndpoint = await post(WEB_ROUTES.agentSave, {
       id: 'aws-tailscale',
-      kind: 'dsh',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
       endpoint: 'http://aws-box.tail1234.ts.net:8642/legacy',
     });
     expect(oldEndpoint.ok).toBe(true);
     const tsSaved = await post(WEB_ROUTES.agentSave, {
-      id: 'aws-tailscale',
-      kind: 'dsh',
+      ...editing('aws-tailscale'),
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
       transport: 'direct',
       endpoint: 'https://aws-box.tail1234.ts.net/hermes',
       port: 8642,
@@ -486,15 +609,25 @@ describe('web UI host routes & schemastery Config', () => {
 
     const openclaw = await post(WEB_ROUTES.agentSave, {
       id: 'openclaw',
-      kind: 'dsh',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
       endpoint: 'https://claw.tailnet.ts.net',
       token: 'claw-test-secret',
     });
     expect(openclaw.ok).toBe(true);
     const oldRevision = openclaw.value.agents.find((agent: { id: string }) => agent.id === 'openclaw').revision;
-    const slash = await post(WEB_ROUTES.agentSave, { id: 'openclaw', endpoint: 'https://claw.tailnet.ts.net/' });
+    const slash = await post(WEB_ROUTES.agentSave, {
+      ...editing('openclaw'),
+      endpoint: 'https://claw.tailnet.ts.net/ws',
+    });
     expect(slash.ok).toBe(true);
     expect(manager.getConfig('openclaw')?.token).toBe('claw-test-secret');
+    expect(manager.list().find((a) => a.id === 'openclaw')?.revision).toBe(oldRevision);
+    await post(WEB_ROUTES.agentSave, { id: 'openclaw', revision: oldRevision, model: 'replacement' });
+    expect((await post(WEB_ROUTES.agentSave, { id: 'openclaw', revision: oldRevision, model: 'stale' })).ok).toBe(
+      false,
+    );
     const staleSession = { agentId: 'openclaw', revision: oldRevision, sessionId: 'agent:main:main' };
     const [staleAsk, staleHistory, staleMessages] = await Promise.all([
       post(WEB_ROUTES.ask, { ...staleSession, message: 'stale turn' }),
@@ -517,17 +650,46 @@ describe('web UI host routes & schemastery Config', () => {
     );
     for (const cleanup of effects) await cleanup();
 
+    const sessionList = vi
+      .spyOn(sessionsController, 'list')
+      .mockResolvedValueOnce({ items: Array.from({ length: 100 }, (_, i) => ({ sessionId: `other-${i}` })) })
+      .mockRejectedValueOnce(new Error('list unavailable'));
+    for (let i = 0; i < 2; i++) {
+      const sharing = await post(WEB_ROUTES.state, { settings: true });
+      expect(sharing.value.mcp.listUnavailable).toBe(i === 1);
+      expect(sharing.value.mcp.localSessions[0]).toMatchObject({ sessionId: 'local-1', shared: true });
+    }
+    sessionList.mockImplementationOnce(() => new Promise(() => {}));
+    const deadline = AbortSignal.timeout(15);
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline);
+    try {
+      const result = await post(WEB_ROUTES.state, { settings: true });
+      expect(result.value.mcp.listUnavailable).toBe(true);
+      expect(result.value.mcp.localSessions[0]).toMatchObject({ sessionId: 'local-1', shared: true });
+    } finally {
+      timeout.mockRestore();
+      sessionList.mockRestore();
+    }
     const diskBlocked = join(stateDir, 'agents.json');
     vi.stubEnv('DSH_KNOT_STATE_DIR', diskBlocked);
+    expect((await post(WEB_ROUTES.mcpShare, { sessionId: 'bad', allow: 'false' })).ok).toBe(false);
+    expect((await post(WEB_ROUTES.mcpShare, { sessionId: 'bad', allow: true })).ok).toBe(false);
+    expect(mcp.listAllowed()).not.toContain('bad');
+    expect((await post(WEB_ROUTES.mcpShare, { sessionId: 'local-1', allow: false })).ok).toBe(false);
+    expect(mcp.listAllowed()).not.toContain('local-1');
+    expect((await post(WEB_ROUTES.state)).value.mcp.pendingRevocation).toBe(true);
     const failedSave = await post(WEB_ROUTES.agentSave, {
-      id: 'aws-tailscale',
+      ...editing('aws-tailscale'),
       endpoint: 'https://replacement.tailnet.ts.net',
     });
-    const failedDelete = await post(WEB_ROUTES.agentDelete, { id: 'aws-tailscale' });
+    const failedDelete = await post(WEB_ROUTES.agentDelete, editing('aws-tailscale'));
     expect(failedSave.ok).toBe(false);
     expect(failedDelete.ok).toBe(false);
     expect(manager.getConfig('aws-tailscale')?.host).toBe('aws-box.tail1234.ts.net');
     vi.stubEnv('DSH_KNOT_STATE_DIR', stateDir);
+
+    expect((await post(WEB_ROUTES.mcpShare, { retry: true })).ok).toBe(true);
+    expect(loadStoredState().allowSessions).not.toContain('local-1');
 
     // Corrupted agents.json throws instead of silently wiping state
     writeFileSync(join(stateDir, 'agents.json'), '{broken-json', 'utf8');
@@ -576,7 +738,13 @@ describe('web UI host routes & schemastery Config', () => {
         yield { type: 'text', text: `${marker} after.` };
       }
     }
-    const config: AgentConfig = { id: 'split-output', kind: 'dsh', transport: 'local' };
+    const config: AgentConfig = {
+      id: 'split-output',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
+      transport: 'local',
+    };
     const manager = new AgentManager([config], 10_000, () => new SplitOutputAdapter(config.id));
     const routes = new Map<string, (req: Request) => Promise<Response>>();
     const ctx = {
@@ -599,11 +767,11 @@ describe('web UI host routes & schemastery Config', () => {
       return response.json();
     };
     try {
-      const job = await manager.wait(manager.start(config.id, 'inspect output', undefined).id);
+      const job = await manager.wait(manager.start(config.id, 'inspect output', 'inspect').id);
       const revision = manager.list()[0]?.revision;
       const [details, state] = await Promise.all([
         post(WEB_ROUTES.job, { agentId: config.id, revision, jobId: job.id }),
-        post(WEB_ROUTES.state),
+        post(WEB_ROUTES.state, { agentId: config.id, revision, session: 'inspect' }),
       ]);
       for (const entry of [details.value, state.value.jobs[0]]) {
         expect(JSON.stringify(entry).includes(marker)).toBe(false);
@@ -673,7 +841,13 @@ describe('web UI host routes & schemastery Config', () => {
         yield { type: 'text', text: 'VisibleAnswer' };
       }
     }
-    const config: AgentConfig = { id: 'truncated-output', kind: 'dsh', transport: 'local' };
+    const config: AgentConfig = {
+      id: 'truncated-output',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
+      transport: 'local',
+    };
     const manager = new AgentManager([config], 10_000, () => new TruncatedOutputAdapter(config.id));
     const routes = new Map<string, (req: Request) => Promise<Response>>();
     registerWebRoutes(
@@ -700,12 +874,12 @@ describe('web UI host routes & schemastery Config', () => {
       return response.json();
     };
     try {
-      const job = await manager.wait(manager.start(config.id, 'inspect truncated output', undefined).id);
+      const job = await manager.wait(manager.start(config.id, 'inspect truncated output', 'inspect').id);
       const revision = manager.list()[0]?.revision;
       const read = async (jobId: string) => {
         const [details, state] = await Promise.all([
           post(WEB_ROUTES.job, { agentId: config.id, revision, jobId }),
-          post(WEB_ROUTES.state),
+          post(WEB_ROUTES.state, { agentId: config.id, revision, session: 'inspect' }),
         ]);
         return [details.value, state.value.jobs.find(({ id }: { id: string }) => id === jobId)];
       };
@@ -724,7 +898,7 @@ describe('web UI host routes & schemastery Config', () => {
         expect(entry.thought).toBe(`[REDACTED]\nAfter thought.${'.'.repeat(60)}`);
       }
       for (const scenario of ['large final', 'equal final', 'replacement', 'retraction']) {
-        const next = await manager.wait(manager.start(config.id, scenario, undefined).id);
+        const next = await manager.wait(manager.start(config.id, scenario, 'inspect').id);
         const expected = scenario.endsWith('final') ? '[REDACTED] after. ' : 'OrdinaryReplacement';
         for (const entry of await read(next.id)) {
           expect(JSON.stringify(entry).includes(marker)).toBe(false);
@@ -768,7 +942,13 @@ describe('web UI host routes & schemastery Config', () => {
         yield { type: 'final', text: 'done' };
       }
     }
-    const config: AgentConfig = { id: 'history', kind: 'dsh', transport: 'local' };
+    const config: AgentConfig = {
+      id: 'history',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
+      transport: 'local',
+    };
     const manager = new AgentManager([config], 10_000, () => new HistoryAdapter(config.id));
     const routes = new Map<string, (req: Request) => Promise<Response>>();
     const ctx = {
@@ -817,7 +997,13 @@ describe('web UI host routes & schemastery Config', () => {
     const history = new Promise<AgentTranscriptMessage[]>((resolve) => {
       releaseHistory = resolve;
     });
-    const config: AgentConfig = { id: 'history', kind: 'dsh', transport: 'local' };
+    const config: AgentConfig = {
+      id: 'history',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
+      transport: 'local',
+    };
     const adapter = new StubAdapter(config.id);
     vi.spyOn(adapter, 'getSessionMessages').mockReturnValue(history);
     const prompt = vi.spyOn(adapter, 'prompt');
@@ -851,7 +1037,13 @@ describe('web UI host routes & schemastery Config', () => {
         yield { type: 'final', text: 'done' };
       }
     }
-    const config: AgentConfig = { id: 'history', kind: 'dsh', transport: 'local' };
+    const config: AgentConfig = {
+      id: 'history',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
+      transport: 'local',
+    };
     const adapter = new ConcurrentAdapter(config.id);
     const manager = new AgentManager([config], 10_000, () => adapter);
     try {
@@ -896,7 +1088,13 @@ describe('web UI host routes & schemastery Config', () => {
         yield { type: 'final', stopReason: 'cancelled' };
       }
     }
-    const config: AgentConfig = { id: 'history', kind: 'dsh', transport: 'local' };
+    const config: AgentConfig = {
+      id: 'history',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
+      transport: 'local',
+    };
     const adapter = new ConcurrentAdapter(config.id);
     const manager = new AgentManager([config], 10_000, () => adapter);
     try {
@@ -921,7 +1119,7 @@ describe('web UI host routes & schemastery Config', () => {
   it('bounds hanging sessions requests and records failedStep on doctor errors', async () => {
     const hangingAdapter: AgentAdapter = {
       id: 'slow-hermes',
-      kind: 'dsh',
+      kind: 'paseo',
       async health() {
         throw new Error('socket hang up');
       },
@@ -935,7 +1133,17 @@ describe('web UI host routes & schemastery Config', () => {
       async close() {},
     };
     const manager = new AgentManager(
-      [{ id: 'slow-hermes', kind: 'dsh', transport: 'local', port: 8642, connectTimeoutMs: 120 }],
+      [
+        {
+          id: 'slow-hermes',
+          kind: 'paseo',
+          paseoProvider: 'dsh',
+          dshCwd: '/work',
+          transport: 'local',
+          port: 8642,
+          connectTimeoutMs: 120,
+        },
+      ],
       10_000,
       () => hangingAdapter,
     );
@@ -967,12 +1175,14 @@ describe('web UI host routes & schemastery Config', () => {
       return (await res.json()) as any;
     };
 
+    manager.recordConnection(hangingAdapter);
     const sessionsRes = await post(WEB_ROUTES.sessions, {
       agentId: 'slow-hermes',
       revision: manager.list()[0]?.revision,
     });
     expect(sessionsRes.ok).toBe(false);
-    expect(sessionsRes.error).toMatch(/timed out/i);
+    expect(sessionsRes.error).toMatch(/timed out|timeout/i);
+    expect(manager.list()[0]?.connection.status).toBe('error');
 
     const docRes = await post(WEB_ROUTES.doctor, { agent: 'slow-hermes' });
     expect(docRes.ok).toBe(true);
@@ -986,59 +1196,57 @@ describe('web UI host routes & schemastery Config', () => {
     await manager.close();
   });
 
-  it.each(['paseo', 'dsh'] as const)(
-    'releases an unconfirmed %s stop locally through the cancel route',
-    async (kind) => {
-      const cancel = vi.fn(async () => {
-        throw new Error('Connection lost before confirming the stop');
-      });
-      const adapter: AgentAdapter = {
-        id: `${kind}-remote`,
-        kind,
-        health: async () => ({ ok: true }),
-        listSessions: async () => [],
-        async *prompt(_session, _text, signal) {
-          if (!signal?.aborted) {
-            await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve(), { once: true }));
-          }
-        },
-        cancel,
-        close: async () => {},
-      };
-      const manager = new AgentManager([{ id: adapter.id, kind, transport: 'local' }], 10_000, () => adapter);
-      let handler: ((request: Request) => Promise<Response>) | undefined;
-      registerWebRoutes(
-        {
-          connection: {
-            fetch: {
-              register(route: { path: string; fetch: (request: Request) => Promise<Response> }) {
-                if (route.path === WEB_ROUTES.cancel) handler = route.fetch;
-                return () => {};
-              },
+  it('releases an unconfirmed Paseo stop locally through the cancel route', async () => {
+    const kind = 'paseo';
+    const cancel = vi.fn(async () => {
+      throw new Error('Connection lost before confirming the stop');
+    });
+    const adapter: AgentAdapter = {
+      id: `${kind}-remote`,
+      kind,
+      health: async () => ({ ok: true }),
+      listSessions: async () => [],
+      async *prompt(_session, _text, signal) {
+        if (!signal?.aborted) {
+          await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve(), { once: true }));
+        }
+      },
+      cancel,
+      close: async () => {},
+    };
+    const manager = new AgentManager([{ id: adapter.id, kind, transport: 'local' }], 10_000, () => adapter);
+    let handler: ((request: Request) => Promise<Response>) | undefined;
+    registerWebRoutes(
+      {
+        connection: {
+          fetch: {
+            register(route: { path: string; fetch: (request: Request) => Promise<Response> }) {
+              if (route.path === WEB_ROUTES.cancel) handler = route.fetch;
+              return () => {};
             },
           },
-          effect() {},
-        } as any,
-        manager,
-        undefined,
-        undefined,
-      );
-      const job = manager.start(adapter.id, 'test', 'session', undefined, true);
-      const request = (body: object) =>
-        handler!(new Request(`http://localhost${WEB_ROUTES.cancel}`, { method: 'POST', body: JSON.stringify(body) }));
-      try {
-        expect((await request({ jobId: job.id })).ok).toBe(false);
-        await manager.wait(job.id);
-        expect(job.remoteStop).toBe('unconfirmed');
-        expect((await request({ jobId: job.id, releaseUnconfirmed: 'true' })).ok).toBe(false);
-        const released = await request({ jobId: job.id, releaseUnconfirmed: true });
-        expect(await released.json()).toMatchObject({ ok: true, value: { remoteStop: 'unconfirmed-released' } });
-        expect(cancel).toHaveBeenCalledTimes(1);
-      } finally {
-        await manager.close();
-      }
-    },
-  );
+        },
+        effect() {},
+      } as any,
+      manager,
+      undefined,
+      undefined,
+    );
+    const job = manager.start(adapter.id, 'test', 'session', undefined, true);
+    const request = (body: object) =>
+      handler!(new Request(`http://localhost${WEB_ROUTES.cancel}`, { method: 'POST', body: JSON.stringify(body) }));
+    try {
+      expect((await request({ jobId: job.id })).ok).toBe(false);
+      await manager.wait(job.id);
+      expect(job.remoteStop).toBe('unconfirmed');
+      expect((await request({ jobId: job.id, releaseUnconfirmed: 'true' })).ok).toBe(false);
+      const released = await request({ jobId: job.id, releaseUnconfirmed: true });
+      expect(await released.json()).toMatchObject({ ok: true, value: { remoteStop: 'unconfirmed-released' } });
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      await manager.close();
+    }
+  });
 
   it('activates in real Cordis and requires user confirmation for approvals and local release', async () => {
     const root = new Context();
@@ -1140,7 +1348,7 @@ describe('web UI host routes & schemastery Config', () => {
     }
   });
 
-  it('keeps live running turn activity visible when session history still ends at a previous turn', async () => {
+  it('keeps live running turns, restored history and connection settings consistent in the dashboard', async () => {
     const clientPlugin = await import('../src/client/index.js');
     const mod = createRequire(import.meta.url)('node:module') as {
       _load: (req: string, parent: unknown, isMain: boolean) => unknown;
@@ -1211,9 +1419,14 @@ describe('web UI host routes & schemastery Config', () => {
         }
       },
     };
+    let restoredLog: { scrollTop: number; scrollHeight: number; clientHeight: number } | undefined;
+    let failRestore = false;
+    let failPrevious = true;
     const renderNode = (node: unknown, path = 'root'): unknown => {
       if (node === null || node === undefined || typeof node !== 'object') return node;
       const vnode = node as VNode;
+      if (restoredLog && vnode.props.className === 'dk-chat-log')
+        (vnode.props.ref as { current: unknown }).current = restoredLog;
       if (typeof vnode.type === 'function') {
         const prevPath = currentPath;
         const prevIdx = hookIndex;
@@ -1277,6 +1490,7 @@ describe('web UI host routes & schemastery Config', () => {
       tools?: AgentToolActivity[];
       timeline?: AgentTimelineEntry[];
       historyBaseline?: SessionHistoryBaseline;
+      remoteMessageId?: string;
     } = {
       id: 'job-2',
       agentId: 'hermes-remote',
@@ -1299,7 +1513,7 @@ describe('web UI host routes & schemastery Config', () => {
     let localJobSubmitted = false;
     const submissionIds: unknown[] = [];
     let delayedAsk: Promise<void> | undefined;
-    let fixtureAgentKind: AgentConfig['kind'] = 'dsh';
+    let fixtureHistory = true;
     let localReleaseRequests = 0;
     let confirmedStopJobReads = 0;
     let queueHistory: Promise<AgentTranscriptMessage[]> | undefined;
@@ -1342,6 +1556,7 @@ describe('web UI host routes & schemastery Config', () => {
       let activityStatus = 'running';
       const openBundle = vi.fn();
       let availableProvider = 'hermes';
+      let pageAttempts = 0;
       const root = new Context();
       (root as any).provide('slots');
       (root as any).provide('pluginNavigation');
@@ -1359,12 +1574,12 @@ describe('web UI host routes & schemastery Config', () => {
                 {
                   id: 'hermes-remote',
                   revision: 'rev-1',
-                  kind: fixtureAgentKind,
+                  kind: 'paseo',
                   transport: 'direct',
                   host: '127.0.0.1',
                   port: 8642,
                   supportsRespond: true,
-                  supportsSessionMessages: fixtureAgentKind === 'dsh',
+                  supportsSessionMessages: fixtureHistory,
                   connection: { status: 'connected' },
                 },
               ],
@@ -1376,7 +1591,13 @@ describe('web UI host routes & schemastery Config', () => {
             return ok({ providers: [{ id: availableProvider, label: availableProvider }] });
           }
           if (path === WEB_ROUTES.sessions) {
+            const { cursor } = JSON.parse(String(init?.body));
+            if (cursor === 'older') {
+              if (++pageAttempts === 1) throw new Error('Page unavailable');
+              return ok({ sessions: [{ id: 'older', title: 'Recovered old session' }] });
+            }
             return ok({
+              next: 'older',
               sessions: [
                 { id: 'sess-1', title: 'Live session' },
                 { id: 'sess-2', title: 'Live session 2' },
@@ -1387,6 +1608,8 @@ describe('web UI host routes & schemastery Config', () => {
                 { id: 'sess-stop', title: 'Externally stopped Paseo session' },
                 { id: 'sess-hermes-release', title: 'Unconfirmed Hermes session' },
                 { id: 'sess-queue', title: 'Queued chat session' },
+                { id: 'failed-history', title: 'Failed task' },
+                { id: 'missing-history', title: 'Unavailable history' },
               ],
             });
           }
@@ -1394,8 +1617,25 @@ describe('web UI host routes & schemastery Config', () => {
             const sessionId = requestField(init, 'sessionId');
             const messages =
               sessionId === 'sess-queue' && queueHistory ? await queueHistory : transcriptBySession.get(sessionId);
+            if (sessionId === 'older') {
+              if (failRestore) {
+                failRestore = false;
+                throw new Error('Temporary read failure');
+              }
+              if (JSON.parse(String(init?.body)).before === 'previous') {
+                if (failPrevious) {
+                  failPrevious = false;
+                  throw new Error('Earlier read failed');
+                }
+                return ok({ messages: [{ id: 'first', role: 'user', text: 'Earlier page' }] });
+              }
+              return ok({ messages, running: true, before: 'previous' });
+            }
             if (!messages) throw new Error(`Unexpected history session ${sessionId}`);
-            return ok({ messages });
+            return ok({
+              messages,
+              ...(sessionId === 'sess-hermes-release' ? { running: true, awaitingApproval: true } : {}),
+            });
           }
           if (path === WEB_ROUTES.ask) {
             const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
@@ -1448,11 +1688,12 @@ describe('web UI host routes & schemastery Config', () => {
       const fiber = root.plugin(clientPlugin as any, {});
       dispose = () => fiber.dispose();
       await fiber;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const flush = async () => {
         for (let step = 0; step < 6; step++) {
           const tree = renderNode(renderMain!());
           while (pendingEffects.length > 0) pendingEffects.shift()!();
-          await new Promise((r) => setTimeout(r, 0));
+          await vi.advanceTimersByTimeAsync(0);
           if (step === 5) return tree;
         }
         return renderNode(renderMain!());
@@ -1473,7 +1714,7 @@ describe('web UI host routes & schemastery Config', () => {
         const render = () => renderNode(renderIcon!({ active }), 'icon');
         render();
         while (pendingEffects.length) pendingEffects.shift()!();
-        await new Promise((r) => setTimeout(r, 0));
+        await vi.advanceTimersByTimeAsync(0);
         const icon = render();
         if (findNode(icon, (node) => node.props.className === 'dk-host-count')) {
           expect(findNode(icon, (node) => node.type === 'circle')).toBeUndefined();
@@ -1537,6 +1778,27 @@ describe('web UI host routes & schemastery Config', () => {
       for (const network of NETWORKS)
         expect(findNode(transport, (node) => node.type === 'option' && node.props.value === network)).toBeDefined();
       const fieldEvent = (value: string) => ({ target: { value } });
+      vi.stubGlobal('navigator', {
+        clipboard: {
+          readText: async () =>
+            JSON.stringify({
+              network: 'direct',
+              endpoint: 'wss://example.test/ws',
+              paseoProvider: 'dsh',
+              id: 'work-dsh',
+              dshCwd: '/tmp',
+            }),
+        },
+      });
+      try {
+        (findButton(dialog, '导入连接')!.props.onClick as () => void)();
+        const imported = await flush();
+        const password = findNode(imported, (node) => node.props.type === 'password')!;
+        (password.props.onInput as (event: unknown) => void)(fieldEvent('fixture'));
+        expect(findNode(await flush(), (node) => node.type === 'select' && node.props.value === 'dsh')).toBeDefined();
+      } finally {
+        vi.unstubAllGlobals();
+      }
       for (const network of ['direct', 'lan', 'wireguard', 'headscale']) {
         (transport.props.onChange as (event: unknown) => void)(fieldEvent(network));
         const url = findNode(
@@ -1557,10 +1819,10 @@ describe('web UI host routes & schemastery Config', () => {
       const enterLocal = (value: string) => (localUrl.props.onInput as (e: unknown) => void)(fieldEvent(value));
       enterLocal('http://localhost:3080/?token=local-token');
       const localDsh = await flush();
-      expect(findNode(localDsh, (node) => node.props.type === 'password')?.props.value).toBe('local-token');
-      expect(findButton(localDsh, '查找助手')).toBeUndefined();
+      expect(findNode(localDsh, (node) => node.props.type === 'password')?.props.value).toBe('');
+      expect(findButton(localDsh, '查找助手')?.props.disabled).toBe(true);
       enterLocal('https://remote.example');
-      expect(findButton(await flush(), '连接并对话')?.props.disabled).toBe(true);
+      expect(findButton(await flush(), '查找助手')?.props.disabled).toBe(true);
       (transport.props.onChange as (event: unknown) => void)(fieldEvent('tailscale'));
       const tailForm = await flush();
       const endpoint = findNode(tailForm, (vnode) => vnode.props.placeholder === 'wss://my-vm.tailnet.ts.net/ws')!;
@@ -1589,15 +1851,13 @@ describe('web UI host routes & schemastery Config', () => {
       enterEndpoint('http://192.0.2.5:8642');
       expect(overlayInput(await flush())?.props.checked).toBe(false);
       enterEndpoint('https://my-vm.tailnet.ts.net:8443');
-      expect(collectText(await flush())).toContain('dsh 启动令牌');
+      expect(collectText(await flush())).toContain('Paseo 密码');
       enterEndpoint('https://my-vm.tailnet.ts.net/ws');
       expect(collectText(await flush())).toContain('Paseo 密码');
       enterEndpoint('http://localhost:18790/?token=example-token');
       const pasted = await flush();
-      expect(findNode(pasted, (node) => node.props.type === 'password')?.props.value).toBe('example-token');
-      expect(findNode(pasted, (node) => node.props.placeholder === 'https://my-vm.tailnet.ts.net')?.props.value).toBe(
-        'http://localhost:18790/',
-      );
+      expect(findNode(pasted, (node) => node.props.type === 'password')?.props.value).toBe('');
+      expect(collectText(pasted).join('')).not.toContain('example-token');
       enterEndpoint('wss://my-vm.tailnet.ts.net');
       const readyForm = await flush();
       expect(overlayInput(readyForm)).toBeUndefined();
@@ -1616,6 +1876,11 @@ describe('web UI host routes & schemastery Config', () => {
       expect(findNode(refreshed, (node) => node.type === 'select' && node.props.value === 'codex')).toBeUndefined();
       expect(findNode(refreshed, (node) => node.type === 'option' && node.props.value === 'codex')).toBeDefined();
       expect(findButton(refreshed, '连接并对话')!.props.disabled).toBe(true);
+      (findButton(refreshed, '刷新')!.props.onClick as () => void)();
+      expect(findButton(await flush(), '连接并对话')!.props.disabled).toBe(true);
+      availableProvider = 'hermes';
+      (findButton(await flush(), '刷新')!.props.onClick as () => void)();
+      expect(findNode(await flush(), (node) => node.type === 'select' && node.props.value === 'hermes')).toBeDefined();
       const close = findNode(dialog, (vnode) => vnode.props['aria-label'] === '关闭')!;
       (close.props.onClick as () => void)();
       dashboard = await flush();
@@ -1623,6 +1888,42 @@ describe('web UI host routes & schemastery Config', () => {
       expect(chatBtn).toBeDefined();
       (chatBtn!.props.onClick as () => void)();
       const opened = await flush();
+      (findButton(opened, '加载更多会话')!.props.onClick as () => void)();
+      (findButton(await flush(), '重试')!.props.onClick as () => void)();
+      expect(findButton(await flush(), 'Recovered old session')).toBeDefined();
+      transcriptBySession.set('older', [{ id: 'live-tail', role: 'assistant', text: 'start' }]);
+      (findButton(await flush(), 'Recovered old session')!.props.onClick as () => void)();
+      const oldSession = await flush();
+      const log = findNode(oldSession, (node) => node.props.className === 'dk-chat-log')!;
+      const currentTargetLog = { scrollTop: 10, scrollHeight: 450, clientHeight: 100 };
+      (log.props.ref as { current: unknown }).current = currentTargetLog;
+      (log.props.onScroll as (event: unknown) => void)({ currentTarget: currentTargetLog });
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(findButton(await flush(), '↓ 新消息')).toBeUndefined();
+      transcriptBySession.set('older', [{ id: 'live-tail', role: 'assistant', text: 'start and finish' }]);
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(findButton(await flush(), '↓ 新消息')).toBeDefined();
+      (findButton(await flush(), '加载更早的消息')!.props.onClick as () => void)();
+      const failedPage = await flush();
+      expect(collectText(failedPage)).toContain('Earlier read failed');
+      expect(collectText(failedPage)).toContain('start and finish');
+      (findButton(failedPage, '重试')!.props.onClick as () => void)();
+      const expandedHistory = await flush();
+      expect(collectText(expandedHistory)).toContain('Earlier page');
+      const expandedLog = findNode(expandedHistory, (node) => node.props.className === 'dk-chat-log')!;
+      (expandedLog.props.onScroll as (event: unknown) => void)({ currentTarget: currentTargetLog });
+      (findButton(expandedHistory, 'Live session 3')!.props.onClick as () => void)();
+      const otherHistory = await flush();
+      failRestore = true;
+      restoredLog = { ...currentTargetLog, scrollTop: 0 };
+      (findButton(otherHistory, 'Recovered old session')!.props.onClick as () => void)();
+      const interruptedHistory = await flush();
+      expect(collectText(interruptedHistory)).toContain('Temporary read failure');
+      expect(restoredLog.scrollTop).toBe(0);
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(collectText(await flush())).toContain('Earlier page');
+      expect(restoredLog.scrollTop).toBe(10);
+      restoredLog = undefined;
       const divider = findNode(opened, (node) => node.props.role === 'separator')!;
       const setProperty = vi.fn();
       const currentTarget = {
@@ -1640,7 +1941,34 @@ describe('web UI host routes & schemastery Config', () => {
       expect(setProperty).toHaveBeenLastCalledWith('--dk-history-width', '420px');
       (divider.props.onDoubleClick as (event: unknown) => void)({ currentTarget });
       expect(setProperty).toHaveBeenLastCalledWith('--dk-history-width', '256px');
-      const sessionBtn = findButton(opened, 'Live session');
+      const failed = {
+        ...currentJob,
+        id: 'failed-local',
+        sessionId: 'failed-history',
+        status: 'failed',
+        prompt: 'repeated',
+        remoteMessageId: 'failed-user',
+        text: 'partial',
+        error: 'turn failed',
+        timeline: undefined,
+      };
+      settledJobs.push(failed, { ...failed, id: 'missing-local', sessionId: 'missing-history' });
+      transcriptBySession.set('failed-history', [
+        { id: 'earlier', role: 'user', text: 'repeated', remoteMessageId: 'other' },
+        { id: 'older-reply', role: 'assistant', text: 'earlier answer' },
+        { id: 'user', role: 'user', text: 'repeated', remoteMessageId: 'failed-user' },
+        { id: 'assistant', role: 'assistant', text: 'partial' },
+      ]);
+      await vi.advanceTimersByTimeAsync(1600);
+      for (const title of ['Failed task', 'Unavailable history']) {
+        (findButton(await flush(), title)!.props.onClick as () => void)();
+        const reopened = collectText(await flush());
+        expect(reopened.join(' ')).toContain('turn failed');
+        expect(reopened.filter((text) => text === 'partial')).toHaveLength(1);
+        if (title === 'Failed task') expect(reopened.filter((text) => text === 'repeated')).toHaveLength(2);
+      }
+      settledJobs.splice(-2);
+      const sessionBtn = findButton(await flush(), 'Live session');
       expect(sessionBtn).toBeDefined();
       (sessionBtn!.props.onClick as () => void)();
       const liveTree = await flush();
@@ -1679,7 +2007,7 @@ describe('web UI host routes & schemastery Config', () => {
         ],
       };
       // Trigger poll update in-place by waiting past the 400ms poll interval
-      await new Promise((r) => setTimeout(r, 450));
+      await vi.advanceTimersByTimeAsync(450);
       const unchangedHistoryTree = await flush();
       const unchangedTexts = collectText(unchangedHistoryTree);
       expect(unchangedTexts.filter((t) => t === 'previous prompt')).toHaveLength(2);
@@ -1766,7 +2094,7 @@ describe('web UI host routes & schemastery Config', () => {
           tools: [{ id: toolBId, name: 'terminal', status: 'completed', inputPreview: 'cmd-B-persisted' }],
         },
       ]);
-      await new Promise((r) => setTimeout(r, 450));
+      await vi.advanceTimersByTimeAsync(450);
       const settledTree = await flush();
       const settledTexts = collectText(settledTree);
       expect(settledTexts.filter((t) => t === 'current prompt')).toHaveLength(1);
@@ -1873,7 +2201,7 @@ describe('web UI host routes & schemastery Config', () => {
         text: 'fast reply',
         timeline: [{ kind: 'text', text: 'fast reply' }],
       };
-      await new Promise((r) => setTimeout(r, 450));
+      await vi.advanceTimersByTimeAsync(450);
       const fastFreshTree = await flush();
       const fastFreshTexts = collectText(fastFreshTree);
       expect(sessionFetchCounts.get('sess-3')).toBeGreaterThanOrEqual(2);
@@ -1910,7 +2238,7 @@ describe('web UI host routes & schemastery Config', () => {
         text: 'fast reply',
         timeline: [{ kind: 'text', text: 'fast reply' }],
       };
-      await new Promise((r) => setTimeout(r, 450));
+      await vi.advanceTimersByTimeAsync(450);
       stalledResolvers.get('sess-4')?.();
       const fastStaleTree = await flush();
       const fastStaleTexts = collectText(fastStaleTree);
@@ -1950,7 +2278,7 @@ describe('web UI host routes & schemastery Config', () => {
         error: 'Gateway error',
         timeline: [],
       };
-      await new Promise((r) => setTimeout(r, 450));
+      await vi.advanceTimersByTimeAsync(450);
       stalledResolvers.get('sess-5')?.();
       const failedRunTree = await flush();
       const failedRunTexts = collectText(failedRunTree);
@@ -2016,7 +2344,7 @@ describe('web UI host routes & schemastery Config', () => {
         { id: 'own1', role: 'user', text: localJob.prompt },
         { id: 'own2', role: 'assistant', text: localJob.text },
       ]);
-      await new Promise((r) => setTimeout(r, 450));
+      await vi.advanceTimersByTimeAsync(450);
       const observedTree = await flush();
       const observedTexts = collectText(observedTree);
       expect(observedTexts.filter((t) => t === 'local prompt')).toHaveLength(1);
@@ -2031,7 +2359,7 @@ describe('web UI host routes & schemastery Config', () => {
         { id: 'remote1', role: 'user', text: currentJob.prompt },
         { id: 'remote2', role: 'assistant', text: currentJob.text },
       ]);
-      await new Promise((r) => setTimeout(r, 450));
+      await vi.advanceTimersByTimeAsync(450);
       const finishedTree = await flush();
       settledJobs.push(currentJob, localJob);
 
@@ -2064,7 +2392,7 @@ describe('web UI host routes & schemastery Config', () => {
         { id: 'partial1', role: 'user', text: localJob.prompt },
         { id: 'latest1', role: 'user', text: currentJob.prompt },
       ]);
-      await new Promise((r) => setTimeout(r, 450));
+      await vi.advanceTimersByTimeAsync(450);
       const nextTexts = collectText(await flush());
       expect(nextTexts.filter((t) => t === 'local prompt')).toHaveLength(1);
       expect(nextTexts.filter((t) => t === 'partial prompt')).toHaveLength(1);
@@ -2072,7 +2400,7 @@ describe('web UI host routes & schemastery Config', () => {
       expect(nextTexts.indexOf('partial prompt')).toBeLessThan(nextTexts.indexOf('partial reply'));
       expect(nextTexts.indexOf('partial reply')).toBeLessThan(nextTexts.indexOf('latest remote prompt'));
 
-      fixtureAgentKind = 'paseo';
+      fixtureHistory = false;
       currentJob = {
         id: 'release-job',
         agentId: 'hermes-remote',
@@ -2131,8 +2459,8 @@ describe('web UI host routes & schemastery Config', () => {
       expect(confirmedStopJobReads).toBe(0);
       expect(localReleaseRequests).toBe(1);
 
-      // Native Hermes also offers local release when remote stop is unconfirmed
-      fixtureAgentKind = 'dsh';
+      // Paseo can still require approval after a local disconnect.
+      fixtureHistory = true;
       transcriptBySession.set('sess-hermes-release', []);
       currentJob = {
         id: 'hermes-release-job',
@@ -2147,6 +2475,7 @@ describe('web UI host routes & schemastery Config', () => {
       };
       (findButton(await flush(), 'Unconfirmed Hermes session')!.props.onClick as () => void)();
       const hermesUnconfirmed = await flush();
+      expect(collectText(hermesUnconfirmed)).toContain('此会话正在等待审批，请在 Paseo 中查看并决定。');
       expect(findButton(hermesUnconfirmed, '释放本地会话')).toBeDefined();
       (findButton(hermesUnconfirmed, '释放本地会话')!.props.onClick as () => void)();
       const hermesReleased = await flush();
@@ -2279,7 +2608,7 @@ describe('web UI host routes & schemastery Config', () => {
         { id: 'later-user', role: 'user', text: 'Later external turn' },
         { id: 'later-assistant', role: 'assistant', text: 'Later external reply' },
       ]);
-      await new Promise((r) => setTimeout(r, 450));
+      await vi.advanceTimersByTimeAsync(450);
       const promoted = await flush();
       expect(collectText(promoted)).not.toContain('待发送队列 (1)');
       expect(collectText(promoted)).toContain('second streaming');
@@ -2295,6 +2624,7 @@ describe('web UI host routes & schemastery Config', () => {
           await dispose?.();
         }
       } finally {
+        vi.useRealTimers();
         mod._load = origLoad;
       }
     }

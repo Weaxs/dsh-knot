@@ -9,7 +9,6 @@ import { registerTools } from '../src/tools.js';
 import type { AgentAdapter, AgentConfig, AgentEvent } from '../src/types.js';
 
 class MockAdapter implements AgentAdapter {
-  readonly kind = 'dsh' as const;
   lastSignal?: AbortSignal;
   closed = false;
   constructor(readonly id: string) {}
@@ -43,7 +42,14 @@ describe('plugin entry, tools and doctor', () => {
     const ctx = {
       tools: { register: (tool: any) => registered.set(tool.name, tool) },
     } as any;
-    const config: AgentConfig = { id: 'local-dsh', kind: 'dsh', transport: 'local', port: 18790 };
+    const config: AgentConfig = {
+      id: 'local-dsh',
+      kind: 'paseo',
+      paseoProvider: 'dsh',
+      dshCwd: '/work',
+      transport: 'local',
+      port: 6767,
+    };
     const adapter = new MockAdapter('local-dsh');
     const manager = new AgentManager([config], 10_000, () => adapter);
     registerTools(ctx, manager);
@@ -60,8 +66,14 @@ describe('plugin entry, tools and doctor', () => {
 
     const controller = new AbortController();
     const listResult = await registered.get('agent_list').execute({ health: true }, { signal: controller.signal });
+    expect(listResult.agents[0].connection.status).toBe('connected');
     expect(listResult.agents[0].health).toEqual({ ok: true, id: 'local-dsh' });
-    expect(adapter.lastSignal).toBe(controller.signal);
+    const probe = adapter.lastSignal;
+    expect(probe?.aborted).toBe(false);
+    const cancelled = new AbortController();
+    await registered.get('agent_list').execute({ health: true }, { signal: cancelled.signal });
+    cancelled.abort();
+    expect(adapter.lastSignal?.aborted).toBe(true);
 
     const followups: unknown[] = [];
     const asked = await registered.get('agent_ask').execute(
@@ -101,13 +113,15 @@ describe('plugin entry, tools and doctor', () => {
       join(stateDir, 'agents.json'),
       JSON.stringify({
         agents: [
-          { id: 'old-hermes', kind: 'hermes' },
+          { id: 'old-dsh', kind: 'dsh' },
           { id: 'kept', kind: 'paseo', host: '127.0.0.1', paseoProvider: 'test', dshCwd: '/work' },
         ],
       }),
     );
     try {
-      await apply(ctx, { agents: [{ id: 'a', kind: 'dsh', transport: 'local' }] });
+      await apply(ctx, {
+        agents: [{ id: 'a', kind: 'paseo', paseoProvider: 'dsh', dshCwd: '/work', transport: 'local' }],
+      });
       expect(registered).toHaveLength(7);
       expect(cleanups).toHaveLength(1);
       await cleanups[0]!();

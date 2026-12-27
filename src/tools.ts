@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { runDoctor } from './doctor.js';
+import { probeAgent, runDoctor } from './doctor.js';
 import type { AgentManager } from './manager.js';
 import type { AgentJob } from './types.js';
 
@@ -17,18 +17,17 @@ export function registerTools(ctx: Context, manager: AgentManager): void {
       parameters: { health: { type: 'boolean', description: 'Also probe every agent gateway.' } },
       output,
       async execute(args, exec) {
-        const agents = manager.list();
-        if (!args.health) return plain({ agents });
-        return plain({
-          agents: await Promise.all(
-            agents.map(async (agent) => {
-              try {
-                return { ...agent, health: await manager.adapter(agent.id).health(exec.signal) };
-              } catch (error) {
-                return { ...agent, health: { ok: false, error: message(error) } };
-              }
+        if (!args.health) return plain({ agents: manager.list() });
+        const probes = new Map(
+          await Promise.all(
+            manager.configs.map(async (config) => {
+              const { health } = await probeAgent(manager, config, exec.signal);
+              return [config, health] as const;
             }),
           ),
+        );
+        return plain({
+          agents: manager.list().map((agent, index) => ({ ...agent, health: probes.get(manager.configs[index]!) })),
         });
       },
     }),
@@ -198,6 +197,8 @@ function modelJob({
   thought: _thought,
   timeline: _timeline,
   historyBaseline: _historyBaseline,
+  remoteMessageId: _remoteMessageId,
+  outputVersion: _outputVersion,
   tools,
   ...job
 }: AgentJob): AgentJob {
@@ -212,8 +213,4 @@ function notifyAgent(exec: { agent?: unknown }, job: AgentJob): void {
     content: [{ type: 'text', text: `Remote agent job update:\n${JSON.stringify(modelJob(job))}` }],
     source: { kind: 'knot' },
   });
-}
-
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

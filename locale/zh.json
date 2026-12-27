@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Knot",
-    "description": "通过 Paseo 连接 Hermes、OpenClaw 等助手，也可连接远程 dsh。支持本机、公网直连和 Tailscale 等私网连接。可通过只读 MCP 共享选定的本地会话。"
+    "description": "通过 Paseo 连接 Hermes、OpenClaw、远程 dsh 等助手。支持本机、公网直连和 Tailscale 等私网连接。可通过只读 MCP 共享选定的本地会话。"
   }
 }

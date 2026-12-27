@@ -45,7 +45,7 @@
       Direct multi-agent bridge for DeepSeek Harness — zero cloud relays.
     </text>
     <text x="0" y="124" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="14.5">
-      Paseo Providers · Remote DSH · Read-Only MCP · Built-in Web UI
+      Paseo Providers · DSH via Paseo · Read-Only MCP · Built-in Web UI
     </text>
 
     <!-- Bottom Feature Chips -->
@@ -88,6 +88,6 @@
     <text x="280" y="135" text-anchor="middle" fill="#E2E8F0" font-size="12">OpenClaw via Paseo</text>
 
     <rect x="212" y="164" width="136" height="38" rx="9" fill="#151D36" stroke="#C45FA0" stroke-opacity="0.45"/>
-    <text x="280" y="187" text-anchor="middle" fill="#F1C2DF" font-size="12">Remote DSH</text>
+    <text x="280" y="187" text-anchor="middle" fill="#F1C2DF" font-size="12">DSH via Paseo</text>
   </g>
 </svg>

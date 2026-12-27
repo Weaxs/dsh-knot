@@ -1,7 +1,7 @@
 {
   "name": "@weaxs/dsh-knot",
   "version": "0.1.0",
-  "description": "Connect DeepSeek Harness to Paseo agents and remote dsh instances over private networks or loopback.",
+  "description": "Connect DeepSeek Harness to Hermes, OpenClaw and remote dsh through Paseo over private networks or loopback.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

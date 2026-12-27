@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "agents": {
+    "providers": {
+      "dsh": {
+        "extends": "acp",
+        "label": "DeepSeek Harness",
+        "command": ["dsh", "--profile", "acp", "--patch", "/tmp/dsh-e2e/patch.yml"]
+      }
+    }
+  }
+}

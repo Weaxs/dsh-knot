@@ -15,12 +15,6 @@ on:
         default: all
         type: choice
         options: [all, hermes, openclaw, dsh]
-      protocol:
-        description: Client protocol to test
-        required: true
-        default: all
-        type: choice
-        options: [all, native, paseo]
   push:
     branches: [main]
     paths:
@@ -90,7 +84,6 @@ jobs:
           fi
           transport_filter="${{ inputs.transport || 'all' }}"
           target_filter="${{ inputs.target || 'all' }}"
-          protocol_filter="${{ inputs.protocol || 'all' }}"
           has_work=false
           matrix='{"include":['
           for transport in local tailscale headscale; do
@@ -99,22 +92,18 @@ jobs:
               if [[ "$target_filter" != all && "$target_filter" != "$target" ]]; then continue; fi
               if [[ "$model" != true ]]; then continue; fi
               if [[ "$target" == hermes && "$transport" != local ]]; then continue; fi
-              for protocol in native paseo; do
-                if [[ "$target" == dsh && "$protocol" != native ]] || [[ "$target" != dsh && "$protocol" != paseo ]]; then continue; fi
-                if [[ "$protocol_filter" != all && "$protocol_filter" != "$protocol" ]]; then continue; fi
-                if [[ "$transport" == tailscale && "$tailscale" != true ]]; then
-                  message="TAILSCALE_AUTHKEY must be a reusable, ephemeral pre-auth key (tskey-auth-...)."
-                  if [[ "${{ github.event_name }}" == workflow_dispatch ]]; then echo "::error::$message"; exit 1; fi
-                  echo "::warning::$message Skipping $target Tailscale E2E."
-                  continue
-                fi
-                matrix+="{\"transport\":\"$transport\",\"target\":\"$target\",\"protocol\":\"$protocol\"},"
-                has_work=true
-              done
+              if [[ "$transport" == tailscale && "$tailscale" != true ]]; then
+                message="TAILSCALE_AUTHKEY must be a reusable, ephemeral pre-auth key (tskey-auth-...)."
+                if [[ "${{ github.event_name }}" == workflow_dispatch ]]; then echo "::error::$message"; exit 1; fi
+                echo "::warning::$message Skipping $target Tailscale E2E."
+                continue
+              fi
+              matrix+="{\"transport\":\"$transport\",\"target\":\"$target\",\"protocol\":\"paseo\"},"
+              has_work=true
             done
           done
           if [[ "$has_work" != true && "${{ github.event_name }}" == workflow_dispatch ]]; then
-            echo "::error::No supported E2E cases match the selected target, transport, and protocol."
+            echo "::error::No supported E2E cases match the selected target and transport."
             exit 1
           fi
           echo "matrix=${matrix%,}]}" >> "$GITHUB_OUTPUT"

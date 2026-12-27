@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Knot",
-    "description": "Connect to Hermes, OpenClaw and other agents through Paseo, or to remote dsh. Use local, direct TLS or private network connections such as Tailscale. Share selected local sessions over read-only MCP."
+    "description": "Connect to Hermes, OpenClaw, remote dsh and other agents through Paseo. Use local, direct TLS or private network connections such as Tailscale. Share selected local sessions over read-only MCP."
   }
 }

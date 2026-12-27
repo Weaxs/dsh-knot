@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { DshAdapter } from './adapters/dsh.js';
-import { PaseoAdapter } from './adapters/paseo.js';
+import { isDeepStrictEqual } from 'node:util';
+import { PaseoAdapter, PaseoConnectionError } from './adapters/paseo.js';
 import { LocalOnlyAbortError, normalizeToolCallId, raceAbort, secret, stripTrailingText } from './config.js';
 import { checkGateway, GatewayCheckError } from './doctor.js';
 import { type RedactionContext, retainRedactionTail } from './policy/redact.js';
@@ -10,12 +10,24 @@ import type {
   AgentConnectionState,
   AgentEvent,
   AgentJob,
-  AgentPromptOptions,
   AgentTimelineEntry,
   AgentToolActivity,
   DoctorStep,
   PluginConfig,
 } from './types.js';
+import { MAX_JOB_TEXT_LENGTH, MAX_JOB_THOUGHT_LENGTH } from './types.js';
+
+export function sameEffectiveConfig(a: AgentConfig, b: AgentConfig): boolean {
+  const comparable = (agent: AgentConfig) => {
+    const { network: _network, ...fields } = agent;
+    return {
+      ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)),
+      tls: !!agent.tls,
+      encryptedOverlay: !!agent.encryptedOverlay,
+    };
+  };
+  return isDeepStrictEqual(comparable(a), comparable(b));
+}
 
 export type AdapterFactory = (config: AgentConfig) => AgentAdapter;
 
@@ -25,8 +37,7 @@ const MAX_QUEUED_PROMPT_BYTES = 64 * 1024;
 const CANCEL_TIMEOUT_MS = 12_000;
 const MAX_JOB_TOOLS = 50;
 const MAX_JOB_APPROVALS = 50;
-const MAX_JOB_TEXT_LENGTH = 2_000_000;
-const MAX_JOB_THOUGHT_LENGTH = 16_000;
+
 const MAX_JOB_TIMELINE = 120;
 type OutputKind = 'text' | 'thought' | 'commentary';
 const outputContexts = new WeakMap<AgentJob, Partial<Record<OutputKind, RedactionContext>>>();
@@ -37,7 +48,6 @@ interface QueuedSessionJob {
   text: string;
   sessionId: string;
   onDone?: (job: AgentJob) => void;
-  options?: AgentPromptOptions;
   resolve: (job: AgentJob) => void;
 }
 
@@ -69,6 +79,7 @@ export class AgentManager {
   private readonly closing = new AbortController();
   private readonly agentLocks = new Map<string, Promise<void>>();
   private readonly connectionStates = new Map<string, AgentConnectionState>();
+  private readonly providerFailures = new WeakMap<AgentAdapter, AgentConnectionState>();
   private jobSequence = 0;
 
   constructor(
@@ -87,6 +98,7 @@ export class AgentManager {
       ? {
           status: 'error',
           checkedAt: Date.now(),
+          lastSuccessAt: this.connectionStates.get(config.id)?.lastSuccessAt,
           failedStep: failed.name,
           error: failed.detail,
           hint: failed.hint,
@@ -94,11 +106,43 @@ export class AgentManager {
         }
       : {
           status: 'connected',
+          lastSuccessAt: Date.now(),
           checkedAt: Date.now(),
           steps,
         };
     if (this.getConfig(config.id) === config && !this.reconfiguring.has(config.id)) {
+      const adapter = this.adapters.get(config.id);
+      if (adapter && !failed?.transportFailure) {
+        if (failed) this.providerFailures.set(adapter, state);
+        else this.providerFailures.delete(adapter);
+      }
       this.connectionStates.set(config.id, state);
+    }
+  }
+
+  recordConnection(adapter: AgentAdapter, error?: unknown): void {
+    if (this.adapters.get(adapter.id) !== adapter) return;
+    const previous = this.connectionStates.get(adapter.id);
+    if (error !== undefined) {
+      if (!(error instanceof PaseoConnectionError)) return;
+      this.connectionStates.set(adapter.id, {
+        status: 'error',
+        checkedAt: Date.now(),
+        lastSuccessAt: previous?.lastSuccessAt,
+        failedStep: 'gateway-health',
+        error: 'Gateway connection failed. Run diagnostics to reconnect.',
+      });
+    } else {
+      // A session read proves daemon reachability, not provider readiness.
+      this.connectionStates.set(
+        adapter.id,
+        this.providerFailures.get(adapter) ?? {
+          status: 'connected',
+          checkedAt: Date.now(),
+          lastSuccessAt: Date.now(),
+          steps: previous?.status === 'connected' ? previous.steps : undefined,
+        },
+      );
     }
   }
 
@@ -156,45 +200,79 @@ export class AgentManager {
   }
 
   async upsert(config: AgentConfig, persist?: () => void, verificationSignal?: AbortSignal): Promise<void> {
-    return this.withAgentLock(config.id, async () => {
-      const replacement = this.factory(config);
-      let steps: DoctorStep[] | undefined;
+    return this.upsertMany([config], persist, verificationSignal);
+  }
+
+  async upsertMany(configs: AgentConfig[], persist?: () => void, verificationSignal?: AbortSignal): Promise<void> {
+    const ids = configs.map((config) => config.id).sort();
+    if (new Set(ids).size !== ids.length) throw new Error('Duplicate assistant');
+    const locked = async (index: number): Promise<void> => {
+      const id = ids[index];
+      if (id !== undefined) return this.withAgentLock(id, () => locked(index + 1));
+      const signal = verificationSignal
+        ? AbortSignal.any([verificationSignal, this.closing.signal])
+        : this.closing.signal;
+      const replacements = new Map<string, AgentAdapter>();
+      const checks = new Map<string, DoctorStep[]>();
       try {
-        if (verificationSignal) {
-          const signal = AbortSignal.any([verificationSignal, this.closing.signal]);
-          steps = await checkGateway(config, () => replacement, signal);
-          const failure = steps.find((step) => !step.ok);
-          if (failure) throw new GatewayCheckError(failure);
-          signal.throwIfAborted();
+        for (const config of configs) {
+          const current = this.getConfig(config.id);
+          if (!current || !sameEffectiveConfig(current, config)) replacements.set(config.id, this.factory(config));
         }
-        persist?.();
+        if (verificationSignal) {
+          const results = await Promise.all(
+            configs.map(async (config) => {
+              const { steps } = await checkGateway(
+                config,
+                () => replacements.get(config.id) ?? this.adapter(config.id),
+                signal,
+              );
+              if (!replacements.has(config.id)) this.recordDoctorResult(this.getConfig(config.id)!, steps);
+              checks.set(config.id, steps);
+              return steps.find((step) => !step.ok);
+            }),
+          );
+          const failure = results.find(Boolean);
+          if (failure) throw new GatewayCheckError(failure);
+        }
+        signal.throwIfAborted();
+        if (replacements.size || configs.some((config) => this.getConfig(config.id)?.network !== config.network))
+          persist?.();
       } catch (error) {
-        await replacement.close().catch(() => {
-          /* best-effort cleanup of an unused adapter */
-        });
+        // Cleanup failures must not hide the original verification or write failure.
+        await Promise.allSettled([...replacements.values()].map((adapter) => adapter.close()));
         throw error;
       }
-      this.reconfiguring.add(config.id);
-      const existing = this.adapters.get(config.id);
-      this.adapters.delete(config.id);
-      this.connectionStates.delete(config.id);
-      try {
-        await this.abortJobsForAgent(config.id);
-        if (existing) {
-          await existing.close().catch(() => {
-            /* best-effort cleanup of replaced adapter */
-          });
-        }
-        const index = this.configs.findIndex((item) => item.id === config.id);
-        if (index >= 0) this.configs[index] = config;
-        else this.configs.push(config);
-        this.configRevisions.delete(config);
-        this.adapters.set(config.id, replacement);
-      } finally {
-        this.reconfiguring.delete(config.id);
-      }
-      if (steps) this.recordDoctorResult(config, steps);
-    });
+      await Promise.all(
+        configs.map(async (config) => {
+          const replacement = replacements.get(config.id);
+          if (!replacement) {
+            this.getConfig(config.id)!.network = config.network;
+            return;
+          }
+          this.reconfiguring.add(config.id);
+          const existing = this.adapters.get(config.id);
+          this.adapters.delete(config.id);
+          this.connectionStates.delete(config.id);
+          try {
+            await this.abortJobsForAgent(config.id);
+            await existing?.close().catch(() => {
+              // The replacement is already persisted. Closing the old connection is best effort.
+            });
+            const index = this.configs.findIndex((item) => item.id === config.id);
+            if (index >= 0) this.configs[index] = config;
+            else this.configs.push(config);
+            this.configRevisions.delete(config);
+            this.adapters.set(config.id, replacement);
+          } finally {
+            this.reconfiguring.delete(config.id);
+          }
+          const steps = checks.get(config.id);
+          if (steps) this.recordDoctorResult(config, steps);
+        }),
+      );
+    };
+    await locked(0);
   }
 
   async remove(id: string, persist?: () => void): Promise<boolean> {
@@ -322,14 +400,12 @@ export class AgentManager {
             this.controllers.delete(id);
           })
           .catch(() => {});
-        const options = clientMessageId ? { idempotencyKey: `dsh-knot:${clientMessageId}` } : undefined;
         queuedList.push({
           job,
           adapter,
           text,
           sessionId: remoteSession,
           onDone,
-          options,
           resolve: resolveCompletion,
         });
         this.sessionQueues.set(key, queuedList);
@@ -370,8 +446,7 @@ export class AgentManager {
     if (remoteSession && !captureHistory && !prepareAfter) {
       this.latestSessionJob.set(sessionKey(agentId, remoteSession), id);
     }
-    const options = clientMessageId ? { idempotencyKey: `dsh-knot:${clientMessageId}` } : undefined;
-    const completion = this.run(job, adapter, text, remoteSession, onDone, options, captureHistory, prepareAfter);
+    const completion = this.run(job, adapter, text, remoteSession, onDone, captureHistory, prepareAfter);
     this.completions.set(id, completion);
     completion
       .finally(() => {
@@ -523,6 +598,7 @@ export class AgentManager {
     if (!adapter.respond) throw new Error(`${job.agentId} does not support approval responses through this adapter`);
     await adapter.respond(job.sessionId!, pending.requestId, choice, signal);
     this.removeApproval(job, pending.requestId);
+    job.outputVersion = (job.outputVersion ?? 0) + 1;
     job.updatedAt = Date.now();
     return job;
   }
@@ -722,7 +798,6 @@ export class AgentManager {
     text: string,
     sessionId: string | undefined,
     onDone?: (job: AgentJob) => void,
-    options?: AgentPromptOptions,
     captureHistory = false,
     prepareAfter?: Promise<void>,
   ): Promise<AgentJob> {
@@ -775,7 +850,10 @@ export class AgentManager {
       }
       job.status = 'running';
       job.updatedAt = Date.now();
-      for await (const event of adapter.prompt(sessionId, text, controller.signal, options)) {
+      for await (const event of adapter.prompt(sessionId, text, controller.signal)) {
+        job.outputVersion = (job.outputVersion ?? 0) + 1;
+        if (event.remoteMessageId) job.remoteMessageId = event.remoteMessageId;
+        if (event.sessionId && !job.text && event.type === 'text') this.recordConnection(adapter);
         if (event.sessionId) {
           job.sessionId = event.sessionId;
           const key = sessionKey(job.agentId, event.sessionId);
@@ -830,6 +908,8 @@ export class AgentManager {
               if (!controller.signal.aborted) this.remoteCancelled.add(job.id);
             } else {
               job.status = 'completed';
+              this.providerFailures.delete(adapter);
+              this.recordConnection(adapter);
             }
           }
         }
@@ -837,6 +917,7 @@ export class AgentManager {
       }
       if (job.status === 'running') job.status = controller.signal.aborted ? 'cancelled' : 'completed';
     } catch (error) {
+      if (!controller.signal.aborted) this.recordConnection(adapter, error);
       job.status = controller.signal.aborted || job.status === 'cancelled' ? 'cancelled' : 'failed';
       job.error = error instanceof Error ? error.message : String(error);
       if (job.sessionId && adapter.hasUnconfirmedTurn?.(job.sessionId) && this.isLatestSessionJob(job)) {
@@ -960,9 +1041,7 @@ export class AgentManager {
     if (!captureHistory) {
       this.latestSessionJob.set(key, next.job.id);
     }
-    void this.run(next.job, next.adapter, next.text, next.sessionId, next.onDone, next.options, captureHistory).then(
-      next.resolve,
-    );
+    void this.run(next.job, next.adapter, next.text, next.sessionId, next.onDone, captureHistory).then(next.resolve);
   }
 }
 
@@ -1133,7 +1212,7 @@ function sessionKey(agentId: string, sessionId: string): string {
 }
 
 function defaultFactory(config: AgentConfig): AgentAdapter {
-  return config.kind === 'paseo' ? new PaseoAdapter(config.id, config) : new DshAdapter(config.id, config);
+  return new PaseoAdapter(config.id, config);
 }
 
 export function fromConfig(config: PluginConfig): AgentManager {

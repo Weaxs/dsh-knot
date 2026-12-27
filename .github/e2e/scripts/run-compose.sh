@@ -10,7 +10,7 @@ if [[ "$target" == hermes && "$mode" != local ]]; then
   exit 2
 fi
 protocol=paseo
-if [[ "$target" == dsh ]]; then protocol=native; fi
+
 if [[ -n "${E2E_PROTOCOL:-}" && "$E2E_PROTOCOL" != "$protocol" ]]; then
   echo "$target uses $protocol in the E2E matrix" >&2
   exit 2
@@ -73,23 +73,26 @@ export E2E_CONTAINER_OPENAI_BASE_URL
 model_exports="$(node .github/e2e/scripts/model-network.mjs)"
 eval "$model_exports"
 
+export E2E_PASEO_CWD=/tmp
+E2E_PASEO_PASSWORD="$(node --input-type=module -e "import { randomBytes } from 'node:crypto'; console.log(randomBytes(24).toString('hex'));")"
+export E2E_PASEO_PASSWORD
 npm run build
 node .github/e2e/scripts/write-config.mjs
 "${compose[@]}" config --quiet
 
 case "$mode" in
   local)
-    export E2E_TRANSPORT=local E2E_MODE_LABEL=local OPENCLAW_PORT=18789 DSH_PORT=18790
+    export E2E_TRANSPORT=local E2E_MODE_LABEL=local OPENCLAW_PORT=18789
     ;;
   tailscale)
     if [[ -z "${TAILSCALE_AUTHKEY:-}" ]]; then
       echo 'TAILSCALE_AUTHKEY is required for the real Tailscale E2E job' >&2
       exit 1
     fi
-    export E2E_TRANSPORT=direct E2E_MODE_LABEL=tailscale OPENCLAW_PORT=18789 DSH_PORT=18790
+    export E2E_TRANSPORT=direct E2E_MODE_LABEL=tailscale OPENCLAW_PORT=18789
     ;;
   headscale)
-    export E2E_TRANSPORT=direct E2E_MODE_LABEL=headscale OPENCLAW_PORT=18789 DSH_PORT=18790
+    export E2E_TRANSPORT=direct E2E_MODE_LABEL=headscale OPENCLAW_PORT=18789
     "${compose[@]}" up -d headscale
     for _ in {1..60}; do
       if "${compose[@]}" exec -T headscale headscale users list >/dev/null 2>&1; then break; fi
@@ -137,16 +140,7 @@ if [[ "$mode" == tailscale || "$mode" == headscale ]]; then
 fi
 
 if [[ "$target" == dsh ]]; then
-  token_ready=false
-  for _ in {1..60}; do
-    if [[ -s .github/e2e/generated/dsh/token ]]; then token_ready=true; break; fi
-    sleep 2
-  done
-  if [[ "$token_ready" != true ]]; then echo 'DSH launch token was not written' >&2; exit 1; fi
-  DSH_GATEWAY_TOKEN="$(cat .github/e2e/generated/dsh/token)"
-  export DSH_GATEWAY_TOKEN
-  if [[ -z "${DSH_GATEWAY_TOKEN:-}" ]]; then echo 'DSH launch token is empty' >&2; exit 1; fi
-  echo "DSH launch token loaded (${#DSH_GATEWAY_TOKEN} characters)"
+  export E2E_PASEO_PORT=6767 E2E_PASEO_PROVIDER=dsh
 fi
 
 case "$target" in
@@ -181,9 +175,7 @@ esac
 if [[ "$target" != dsh ]]; then
   paseo_test_dir="$(mktemp -d)"
   mkdir -p "$paseo_test_dir/home"
-  export E2E_PASEO_CWD=/tmp
   E2E_PASEO_PORT="$(node --input-type=module -e "import { createServer } from 'node:net'; const s=createServer().listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()});")"
-  E2E_PASEO_PASSWORD="$(node --input-type=module -e "import { randomBytes } from 'node:crypto'; console.log(randomBytes(24).toString('hex'));")"
   export E2E_PASEO_PORT E2E_PASEO_PASSWORD
   if [[ "$target" == hermes ]]; then export E2E_PASEO_PROVIDER=hermes; else export E2E_PASEO_PROVIDER=openclaw-e2e; fi
   node --input-type=module - "$paseo_test_dir/home/config.json" "${acp_command[@]}" <<'JS'

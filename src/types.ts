@@ -1,7 +1,8 @@
-import type { IncomingMessage } from 'node:http';
+export const MAX_JOB_TEXT_LENGTH = 2_000_000;
+export const MAX_JOB_THOUGHT_LENGTH = 16_000;
 
 export type TransportKind = 'direct' | 'local';
-export type AgentKind = 'dsh' | 'paseo';
+export type AgentKind = 'paseo';
 
 export const NETWORKS = ['direct', 'tailscale', 'headscale', 'wireguard', 'lan', 'local'] as const;
 export interface AgentConfig {
@@ -17,9 +18,7 @@ export interface AgentConfig {
   token?: string;
   tokenEnv?: string;
   model?: string;
-  dshProvider?: string;
   dshCwd?: string;
-  reasoningEffort?: string;
   paseoProvider?: string;
   connectTimeoutMs?: number;
 }
@@ -29,11 +28,13 @@ export interface DoctorStep {
   ok: boolean;
   detail: string;
   hint?: string;
+  transportFailure?: boolean;
 }
 
 export interface AgentConnectionState {
   status: 'unverified' | 'connected' | 'error';
   checkedAt?: number;
+  lastSuccessAt?: number;
   failedStep?: string;
   error?: string;
   hint?: string;
@@ -64,6 +65,7 @@ export interface AgentApprovalQuestion {
 }
 
 export interface AgentEvent {
+  remoteMessageId?: string;
   type: 'text' | 'thought' | 'tool' | 'approval' | 'final' | 'error';
   text?: string;
   interim?: boolean;
@@ -86,9 +88,12 @@ export interface AgentSession {
   title?: string;
   cwd?: string;
   updatedAt?: string | number;
+  running?: boolean;
 }
 
 export interface AgentTranscriptMessage {
+  remoteMessageId?: string;
+  error?: string;
   id: string;
   role: 'user' | 'assistant';
   text: string;
@@ -96,51 +101,28 @@ export interface AgentTranscriptMessage {
   tools?: AgentToolActivity[];
 }
 
-export interface AgentPromptOptions {
-  idempotencyKey?: string;
+export interface MessagePage {
+  awaitingApproval?: boolean;
+  messages: AgentTranscriptMessage[];
+  before?: string;
+  running?: boolean;
 }
 
 export interface AgentAdapter {
   readonly id: string;
-  readonly kind: AgentKind;
-  health(signal?: AbortSignal): Promise<Record<string, unknown>>;
+  readonly kind?: AgentKind;
+  health(signal?: AbortSignal, onProviderLoading?: () => void): Promise<Record<string, unknown>>;
   listSessions(signal?: AbortSignal): Promise<AgentSession[]>;
+  listSessionPage?(cursor?: string, signal?: AbortSignal): Promise<{ sessions: AgentSession[]; next?: string }>;
+  getMessagePage?(sessionId: string, before?: string, signal?: AbortSignal): Promise<MessagePage>;
   getSessionMessages?(sessionId: string, signal?: AbortSignal): Promise<AgentTranscriptMessage[]>;
-  prompt(
-    sessionId: string | undefined,
-    text: string,
-    signal?: AbortSignal,
-    options?: AgentPromptOptions,
-  ): AsyncIterable<AgentEvent>;
+  prompt(sessionId: string | undefined, text: string, signal?: AbortSignal): AsyncIterable<AgentEvent>;
   cancel(sessionId: string, signal?: AbortSignal): Promise<void>;
   promptTerminalForCancel?(sessionId: string): Promise<unknown> | undefined;
   hasUnconfirmedTurn?(sessionId: string): boolean;
   releaseUnconfirmedTurn?(sessionId: string): void;
   respond?(sessionId: string, requestId: string, choice: string, signal?: AbortSignal): Promise<void>;
   isSessionBusy?(sessionId: string): boolean;
-  close(): Promise<void>;
-}
-
-export interface HttpRequest {
-  method?: string;
-  path: string;
-  headers?: Record<string, string>;
-  body?: unknown;
-  /** Additional time the server may hold the request before sending headers. */
-  responseWaitMs?: number;
-  signal?: AbortSignal;
-}
-
-export interface HttpResponse {
-  status: number;
-  headers: Record<string, string | string[] | undefined>;
-  text: string;
-}
-
-export interface Transport {
-  readonly kind: TransportKind;
-  request(request: HttpRequest): Promise<HttpResponse>;
-  stream(request: HttpRequest): Promise<IncomingMessage>;
   close(): Promise<void>;
 }
 
@@ -166,6 +148,7 @@ export interface SessionHistoryBaseline {
 }
 
 export interface AgentJob {
+  remoteMessageId?: string;
   id: string;
   agentId: string;
   sessionId?: string;
@@ -174,6 +157,7 @@ export interface AgentJob {
   queued?: boolean;
   wasQueued?: true;
   sequence?: number;
+  outputVersion?: number;
   createdAt: number;
   updatedAt: number;
   text: string;

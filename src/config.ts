@@ -36,7 +36,8 @@ function normalizeAgent(agent: AgentConfig, ids: Set<string>): AgentConfig {
     throw new ConfigError(`invalid agent id: ${String(agent.id)}`);
   if (ids.has(agent.id)) throw new ConfigError(`duplicate agent id: ${agent.id}`);
   ids.add(agent.id);
-  if (!['dsh', 'paseo'].includes(agent.kind)) throw new ConfigError(`${agent.id}: kind must be dsh or paseo`);
+  if (agent.kind !== 'paseo')
+    throw new ConfigError(`${agent.id}: only Paseo is supported. Configure DSH as a Paseo ACP provider.`);
   const transport = agent.transport ?? 'direct';
   if (transport !== 'direct' && transport !== 'local') throw new ConfigError(`${agent.id}: invalid transport`);
   if (agent.network !== undefined && !NETWORKS.includes(agent.network)) {
@@ -45,13 +46,11 @@ function normalizeAgent(agent: AgentConfig, ids: Set<string>): AgentConfig {
   if (agent.encryptedOverlay !== undefined && typeof agent.encryptedOverlay !== 'boolean') {
     throw new ConfigError(`${agent.id}: encryptedOverlay must be a boolean`);
   }
-  if (agent.kind === 'paseo') {
-    if (typeof agent.paseoProvider !== 'string' || !agent.paseoProvider.trim()) {
-      throw new ConfigError(`${agent.id}: Paseo requires a provider ID`);
-    }
-    if (typeof agent.dshCwd !== 'string' || !agent.dshCwd.trim()) {
-      throw new ConfigError(`${agent.id}: Paseo requires a working directory on the daemon host`);
-    }
+  if (typeof agent.paseoProvider !== 'string' || !agent.paseoProvider.trim()) {
+    throw new ConfigError(`${agent.id}: Paseo requires a provider ID`);
+  }
+  if (typeof agent.dshCwd !== 'string' || !agent.dshCwd.trim()) {
+    throw new ConfigError(`${agent.id}: Paseo requires a working directory on the daemon host`);
   }
 
   if (agent.host !== undefined && typeof agent.host !== 'string') throw new ConfigError(`${agent.id}: invalid host`);
@@ -59,7 +58,6 @@ function normalizeAgent(agent: AgentConfig, ids: Set<string>): AgentConfig {
   let parsedPort = agent.port;
   let parsedTls = agent.tls;
   let parsedBasePath = agent.basePath;
-  const isWebSocket = agent.kind === 'paseo';
 
   if (/^(https?|wss?):\/\//i.test(parsedHost)) {
     let url: URL;
@@ -76,11 +74,17 @@ function normalizeAgent(agent: AgentConfig, ids: Set<string>): AgentConfig {
     parsedHost = url.hostname;
     parsedTls = url.protocol === 'https:' || url.protocol === 'wss:';
     parsedPort = url.port ? Number(url.port) : parsedTls ? 443 : 80;
-    parsedBasePath = isWebSocket && !hasPath ? undefined : url.pathname;
+    parsedBasePath = !hasPath ? undefined : url.pathname;
   }
   if (!parsedHost) throw new ConfigError(`${agent.id}: direct transport requires a gateway endpoint`);
   if (parsedHost.startsWith('[') && parsedHost.endsWith(']')) parsedHost = parsedHost.slice(1, -1);
   if (!isIP(parsedHost) && !/^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u.test(parsedHost)) {
+    throw new ConfigError(`${agent.id}: invalid host or endpoint URL`);
+  }
+
+  try {
+    parsedHost = new URL(`ws://${urlHost(parsedHost)}`).hostname.replace(/^\[|\]$/g, '');
+  } catch {
     throw new ConfigError(`${agent.id}: invalid host or endpoint URL`);
   }
 
@@ -90,11 +94,11 @@ function normalizeAgent(agent: AgentConfig, ids: Set<string>): AgentConfig {
     if (trimmed && (!trimmed.startsWith('/') || /[\s?#\\]/.test(trimmed))) {
       throw new ConfigError(`${agent.id}: basePath must be a URL path starting with "/"`);
     }
-    parsedBasePath = (isWebSocket ? trimmed : trimmed.replace(/\/+$/, '')) || undefined;
+    parsedBasePath = trimmed || undefined;
   }
-  if (agent.kind === 'paseo') parsedBasePath ??= '/ws';
+  parsedBasePath ??= '/ws';
 
-  const defaultPort = parsedTls ? 443 : agent.kind === 'paseo' ? 6767 : 18_790;
+  const defaultPort = parsedTls ? 443 : 6767;
   const result: AgentConfig = {
     ...agent,
     transport,
@@ -125,7 +129,7 @@ export function urlHost(host: string): string {
 }
 
 export function secret(agent: AgentConfig, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const fallback = agent.kind === 'paseo' ? 'DSH_KNOT_PASEO_PASSWORD' : 'DSH_GATEWAY_TOKEN';
+  const fallback = 'DSH_KNOT_PASEO_PASSWORD';
   return agent.token ?? env[agent.tokenEnv ?? fallback];
 }
 

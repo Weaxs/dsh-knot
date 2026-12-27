@@ -4,7 +4,7 @@ import { raceAbort } from '../../dist/config.js';
 import { AgentManager } from '../../dist/manager.js';
 
 const mode = process.env.E2E_TRANSPORT ?? 'local';
-const protocol = process.env.E2E_PROTOCOL ?? 'native';
+const protocol = process.env.E2E_PROTOCOL ?? 'paseo';
 const network = process.env.E2E_MODE_LABEL ?? mode;
 const label = `${network}/${protocol}`;
 const encryptedOverlay = mode === 'direct' && (network === 'tailscale' || network === 'headscale');
@@ -17,33 +17,21 @@ for (const name of ['OPENAI_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_MODEL_NAME']) {
 }
 
 function agentConfig(target) {
-  if (target !== 'dsh') {
-    if (!process.env.E2E_PASEO_PORT || !process.env.E2E_PASEO_PROVIDER || !process.env.E2E_PASEO_CWD) {
-      throw new Error('A test Paseo daemon must be configured by run-compose.sh');
-    }
-    return {
-      id: `${target}-${label}`,
-      kind: 'paseo',
-      transport: 'local',
-      port: Number(process.env.E2E_PASEO_PORT),
-      token: process.env.E2E_PASEO_PASSWORD,
-      paseoProvider: process.env.E2E_PASEO_PROVIDER,
-      dshCwd: process.env.E2E_PASEO_CWD,
-      connectTimeoutMs: 30_000,
-    };
+  if (!process.env.E2E_PASEO_PORT || !process.env.E2E_PASEO_PROVIDER || !process.env.E2E_PASEO_CWD) {
+    throw new Error('A test Paseo daemon must be configured by run-compose.sh');
   }
   return {
-    id: `dsh-${label}`,
-    kind: 'dsh',
-    transport: mode,
-    host: process.env.DSH_HOST ?? '127.0.0.1',
-    port: Number(process.env.DSH_PORT ?? 18790),
-    encryptedOverlay,
-    token: process.env.DSH_GATEWAY_TOKEN,
-    model: process.env.OPENAI_MODEL_NAME,
-    dshProvider: 'openai',
-    dshCwd: '/tmp',
-    reasoningEffort: 'low',
+    id: `${target}-${network}`,
+    kind: 'paseo',
+    transport: target === 'dsh' ? mode : 'local',
+    host: target === 'dsh' ? process.env.DSH_HOST : undefined,
+    encryptedOverlay: target === 'dsh' && encryptedOverlay,
+    port: Number(process.env.E2E_PASEO_PORT),
+    token: process.env.E2E_PASEO_PASSWORD,
+    paseoProvider: process.env.E2E_PASEO_PROVIDER,
+    dshCwd: process.env.E2E_PASEO_CWD,
+    model:
+      target === 'dsh' ? JSON.stringify(['openai', process.env.OPENAI_MODEL_NAME.replace(/^openai\//, '')]) : undefined,
     connectTimeoutMs: 30_000,
   };
 }
@@ -70,10 +58,10 @@ async function verify(kind) {
         const reason = pairing ? 'waiting for OpenClaw device approval' : 'waiting for the transport to become ready';
         if (waitingReason !== reason) console.log(`[e2e] ${label}/${kind}: ${reason}`);
         waitingReason = reason;
-        if (config.kind === 'paseo' && /configured provider is unavailable/.test(message)) {
+        if (/configured provider is unavailable/.test(message)) {
           // The first ACP probe can fail before the isolated OpenClaw approver runs.
           const daemon = new DaemonClient({
-            url: `ws://127.0.0.1:${config.port}/ws`,
+            url: `ws://${config.host ?? '127.0.0.1'}:${config.port}/ws`,
             password: config.token,
             clientId: `dsh-knot-e2e-${randomUUID()}`,
             clientType: 'cli',
@@ -95,32 +83,46 @@ async function verify(kind) {
       }
     }
     console.log(`[e2e] ${label}/${kind}: health check passed; starting model task`);
-    const first = manager.start(
-      config.id,
+    const prompts = [
       `Remember this exact token: ${marker}. Reply with only ${marker} and no other text. Do not call any tools.`,
-      undefined,
-    );
-    const firstResult = await manager.wait(first.id);
-    assertCompleted(firstResult, marker, 'initial task');
-
+      'Repeat the token I asked you to remember. Reply with only that token and no other text. Do not call any tools.',
+      'Give me that same token one more time. Return only the token. Do not call any tools.',
+    ];
+    const runTurn = async (index, sessionId) => {
+      const result = await manager.wait(manager.start(config.id, prompts[index], sessionId).id);
+      assertCompleted(result, marker, `turn ${index + 1}`);
+      if (!result.sessionId || (sessionId && result.sessionId !== sessionId))
+        throw new Error('The turn did not use the expected Paseo session');
+      return result.sessionId;
+    };
+    const session = await runTurn(0);
     const sessions = await manager.adapter(config.id).listSessions();
-    if (config.kind === 'paseo' && !sessions.some((session) => session.id === firstResult.sessionId)) {
+    if (!sessions.some((item) => item.id === session)) {
       throw new Error(`${kind} did not list the Paseo session created by the test`);
     }
-    await manager.close();
-    manager = new AgentManager([config], timeoutMs);
-    const second = manager.start(
-      config.id,
-      `Repeat the token I asked you to remember. Reply with only that token and no other text. Do not call any tools.`,
-      firstResult.sessionId,
-    );
-    const secondResult = await manager.wait(second.id);
-    assertCompleted(secondResult, marker, 'same-session continuation after reconnect');
-    if (secondResult.sessionId !== firstResult.sessionId) {
-      throw new Error(`${kind} did not reopen the original session`);
-    }
+    const reopen = async (count) => {
+      await manager.close();
+      manager = new AgentManager([config], timeoutMs);
+      const history = await manager.adapter(config.id).getSessionMessages(session);
+      const starts = history.flatMap((row, index) => (row.role === 'user' ? [index] : []));
+      if (starts.length !== count) throw new Error(`Expected exactly ${count} user turns after reconnect`);
+      for (const [i, start] of starts.entries()) {
+        const answer = history
+          .slice(start + 1, starts[i + 1])
+          .filter((row) => row.role === 'assistant')
+          .map((row) => row.text)
+          .join('');
+        if (history[start].text !== prompts[i] || !answer.includes(marker))
+          throw new Error(`Missing or out-of-order prompt or reply for turn ${i + 1}`);
+      }
+    };
+    await reopen(1);
+    await runTurn(1, session);
+    await reopen(2);
+    await runTurn(2, session);
+    await reopen(3);
     console.log(`[e2e] ${label}/${kind}: ${sessions.length} visible session(s) after the task`);
-    console.log(`E2E_PASS ${label}/${kind} session=${firstResult.sessionId} elapsedMs=${Date.now() - startedAt}`);
+    console.log(`E2E_PASS ${label}/${kind} elapsedMs=${Date.now() - startedAt}`);
   } finally {
     await manager.close();
   }
@@ -128,10 +130,10 @@ async function verify(kind) {
 
 function assertCompleted(job, marker, stage) {
   if (job.status !== 'completed') {
-    throw new Error(`${stage} failed with status ${job.status}: ${job.error ?? '(no error)'}\n${JSON.stringify(job)}`);
+    throw new Error(`${stage} failed with status ${job.status}`);
   }
   if (!job.text.includes(marker)) {
-    throw new Error(`${stage} did not return the expected token ${marker}: ${JSON.stringify(job.text)}`);
+    throw new Error(`${stage} did not return the expected marker`);
   }
 }
 

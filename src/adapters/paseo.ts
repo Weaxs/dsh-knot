@@ -7,10 +7,38 @@ import {
 } from '@getpaseo/client';
 import { DaemonClient } from '@getpaseo/client/internal/daemon-client';
 import { AsyncQueue } from '../async-queue.js';
-import { raceAbort, secret, shouldSkipRemoteCancel, urlHost } from '../config.js';
+import { normalizeToolCallId, raceAbort, secret, shouldSkipRemoteCancel, urlHost } from '../config.js';
 import { requireSecureGateway } from '../policy/auth.js';
 import { redactText, toolInputPreview } from '../policy/redact.js';
-import type { AgentAdapter, AgentApprovalQuestion, AgentConfig, AgentEvent, AgentSession } from '../types.js';
+import type {
+  AgentAdapter,
+  AgentApprovalQuestion,
+  AgentConfig,
+  AgentEvent,
+  AgentSession,
+  AgentTranscriptMessage,
+  MessagePage,
+} from '../types.js';
+import { MAX_JOB_TEXT_LENGTH, MAX_JOB_THOUGHT_LENGTH } from '../types.js';
+
+type ToolCall = Extract<Extract<PaseoAgentTimelineEvent['event'], { type: 'timeline' }>['item'], { type: 'tool_call' }>;
+
+function toolDetails(item: ToolCall, token?: string) {
+  const detail = item.detail;
+  const input =
+    detail.type === 'unknown'
+      ? detail.input
+      : detail.type === 'shell'
+        ? { command: detail.command, cwd: detail.cwd }
+        : 'filePath' in detail
+          ? detail.filePath
+          : detail.type === 'search'
+            ? detail.query
+            : detail.type === 'fetch'
+              ? detail.url
+              : undefined;
+  return { name: toolInputPreview(item.name, token) ?? 'Tool', inputPreview: toolInputPreview(input, token) };
+}
 
 const OWNER_LABEL = 'dsh-knot';
 const MAX_TRACKED_TURNS = 32;
@@ -58,6 +86,8 @@ interface Turn {
   permissions: Map<string, Permission>;
 }
 
+export class PaseoConnectionError extends Error {}
+
 export class PaseoAdapter implements AgentAdapter {
   readonly kind = 'paseo' as const;
   private readonly closing = new AbortController();
@@ -70,7 +100,15 @@ export class PaseoAdapter implements AgentAdapter {
     private readonly config: AgentConfig,
   ) {}
 
-  async listProviders(signal?: AbortSignal, cwd?: string, required?: string) {
+  async listProviders(
+    signal?: AbortSignal,
+    cwd?: string,
+    {
+      required,
+      includePending,
+      onProviderLoading,
+    }: { required?: string; includePending?: boolean; onProviderLoading?: () => void } = {},
+  ) {
     const { api } = await this.connect(signal);
     const operation = this.deadline(signal);
     const updates = new AsyncQueue<PaseoProviderSnapshotUpdate>(1);
@@ -83,10 +121,19 @@ export class PaseoAdapter implements AgentAdapter {
         const pending = entries.some(
           (entry) => entry.enabled && entry.status === 'loading' && (!required || entry.provider === required),
         );
-        if (!pending || (!required && ready.length)) {
-          return ready.map((entry) => ({ id: entry.provider, label: entry.label ?? entry.provider }));
+        if (!pending || (!required && (includePending || ready.length))) {
+          return entries
+            .filter(
+              (entry) => entry.enabled && (entry.status === 'ready' || (includePending && entry.status === 'loading')),
+            )
+            .map((entry) => ({
+              id: entry.provider,
+              label: entry.label ?? entry.provider,
+              ...(entry.status === 'loading' ? { loading: true } : {}),
+            }));
         }
         if (!unsubscribe) {
+          onProviderLoading?.();
           unsubscribe = api.providers.subscribe((update) => {
             if (update.cwd === snapshot.cwd) updates.push(update);
           });
@@ -105,8 +152,11 @@ export class PaseoAdapter implements AgentAdapter {
     }
   }
 
-  async health(signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const providers = await this.listProviders(signal, this.config.dshCwd, this.config.paseoProvider);
+  async health(signal?: AbortSignal, onProviderLoading?: () => void): Promise<Record<string, unknown>> {
+    const providers = await this.listProviders(signal, this.config.dshCwd, {
+      required: this.config.paseoProvider,
+      onProviderLoading,
+    });
     if (!providers.some((provider) => provider.id === this.config.paseoProvider)) {
       throw new Error('The configured provider is unavailable on this Paseo daemon');
     }
@@ -114,23 +164,126 @@ export class PaseoAdapter implements AgentAdapter {
   }
 
   async listSessions(signal?: AbortSignal): Promise<AgentSession[]> {
+    return (await this.listSessionPage(undefined, signal)).sessions;
+  }
+
+  async listSessionPage(cursor?: string, signal?: AbortSignal) {
     const { api } = await this.connect(signal);
     const result = await raceAbort(
       api.agents.list({
         filter: { labels: { [OWNER_LABEL]: this.id } },
         sort: [{ key: 'updated_at', direction: 'desc' }],
-        page: { limit: 100 },
+        page: { limit: 100, cursor },
         timeout: this.config.connectTimeoutMs ?? 15_000,
       }),
       this.deadline(signal),
     ).catch((error: unknown) => {
       throw this.failure(error);
     });
-    return result.entries.flatMap(({ agent }) =>
+    const sessions = result.entries.flatMap(({ agent }) =>
       this.owns(agent) && !agent.archivedAt
-        ? [{ id: agent.id, title: agent.title ?? undefined, cwd: agent.cwd, updatedAt: agent.updatedAt }]
+        ? [
+            {
+              id: agent.id,
+              title: agent.title ?? undefined,
+              cwd: agent.cwd,
+              updatedAt: agent.updatedAt,
+              running: agent.status === 'running' || !!agent.activeTurn,
+            },
+          ]
         : [],
     );
+    return { sessions, next: result.pageInfo?.nextCursor ?? undefined };
+  }
+
+  async getSessionMessages(id: string, signal?: AbortSignal) {
+    return (await this.getMessagePage(id, undefined, signal)).messages;
+  }
+
+  async getMessagePage(id: string, before?: string, signal?: AbortSignal): Promise<MessagePage> {
+    let cursor: { epoch: string; seq: number } | undefined;
+    if (before !== undefined) {
+      const parsed = JSON.parse(before);
+      if (typeof parsed?.epoch !== 'string' || !Number.isSafeInteger(parsed.seq) || parsed.seq < 0)
+        throw new Error('Invalid history cursor');
+      cursor = { epoch: parsed.epoch, seq: parsed.seq };
+    }
+    const { api } = await this.connect(signal);
+    const deadline = this.deadline(signal);
+    const agent = api.agents.ref(id);
+    try {
+      const snapshot = (await raceAbort(agent.refresh(), deadline))?.agent;
+      if (!snapshot || !this.owns(snapshot) || snapshot.archivedAt) throw new Error('Unknown Knot session on Paseo');
+      const page = await raceAbort(
+        agent.timeline.refetch({ direction: cursor ? 'before' : 'tail', cursor, limit: 100, projection: 'projected' }),
+        deadline,
+      );
+      if (page.agentId !== id || (page.agent && (!this.owns(page.agent) || page.agent.archivedAt)))
+        throw new Error('Unknown Knot session on Paseo');
+      if (cursor && (page.staleCursor || page.reset || page.epoch !== cursor.epoch))
+        throw new Error('Paseo history changed. Reload this conversation.');
+      const messages: AgentTranscriptMessage[] = [];
+      const token = secret(this.config);
+      let textBudget = MAX_JOB_TEXT_LENGTH;
+      let thoughtBudget = MAX_JOB_THOUGHT_LENGTH;
+      // Apply budgets from the newest end of the page after masking credentials.
+      const bounded = (value: string, budget: number) => {
+        const masked = token ? value.replaceAll(token, '[REDACTED]') : value;
+        if (masked.length <= budget) return masked;
+        return budget > 1 ? `…${redactText(masked).slice(1 - budget)}` : budget === 1 ? '…' : '';
+      };
+      // Keep space for a preview of each earlier message even if a single reply fills the page.
+      for (let i = page.entries.length - 1; i >= 0; i--) {
+        const { item, seqStart } = page.entries[i]!;
+        const id = `${page.epoch}:${seqStart}`;
+        if (item.type === 'user_message' || item.type === 'assistant_message') {
+          const text = bounded(item.text, textBudget - i * 1024);
+          textBudget -= text.length;
+          messages.push(
+            item.type === 'user_message'
+              ? { id, role: 'user', text, remoteMessageId: item.clientMessageId ?? item.messageId }
+              : { id, role: 'assistant', text },
+          );
+        }
+        if (item.type === 'reasoning') {
+          const thought = bounded(item.text, thoughtBudget - i * 128);
+          thoughtBudget -= thought.length;
+          messages.push({ id, role: 'assistant', text: '', thought });
+        }
+        if (item.type === 'error' || (item.type === 'notification' && item.level === 'error'))
+          messages.push({ id, role: 'assistant', text: '', error: this.failure(item.message).message });
+        if (item.type === 'tool_call')
+          messages.push({
+            id,
+            role: 'assistant',
+            text: '',
+            tools: [
+              {
+                id: normalizeToolCallId(item.callId),
+                ...toolDetails(item, token),
+                status:
+                  item.status === 'running'
+                    ? 'running'
+                    : item.status === 'canceled'
+                      ? 'interrupted'
+                      : item.status === 'failed'
+                        ? 'failed'
+                        : 'completed',
+              },
+            ],
+          });
+      }
+      const current = page.agent ?? snapshot;
+      const awaitingApproval = !!current.pendingPermissions?.length;
+      return {
+        messages: messages.reverse(),
+        before: page.hasOlder && page.startCursor ? JSON.stringify(page.startCursor) : undefined,
+        awaitingApproval,
+        running: awaitingApproval || !!current.activeTurn || current.status === 'running',
+      };
+    } catch (error) {
+      throw this.failure(error);
+    }
   }
 
   async *prompt(sessionId: string | undefined, text: string, signal?: AbortSignal): AsyncIterable<AgentEvent> {
@@ -192,27 +345,12 @@ export class PaseoAdapter implements AgentAdapter {
           if (item.type === 'assistant_message' || item.type === 'reasoning') {
             events.push({ type: item.type === 'reasoning' ? 'thought' : 'text', text: item.text });
           } else if (item.type === 'tool_call') {
-            const token = secret(this.config);
-            const detail = item.detail;
-            const input =
-              detail.type === 'unknown'
-                ? detail.input
-                : detail.type === 'shell'
-                  ? { command: detail.command, cwd: detail.cwd }
-                  : 'filePath' in detail
-                    ? detail.filePath
-                    : detail.type === 'search'
-                      ? detail.query
-                      : detail.type === 'fetch'
-                        ? detail.url
-                        : undefined;
             events.push({
               type: 'tool',
               requestId: item.callId,
-              name: toolInputPreview(item.name, token),
+              ...toolDetails(item, secret(this.config)),
               phase: item.status === 'running' ? 'start' : item.status === 'canceled' ? 'interrupted' : 'end',
               failed: item.status === 'failed',
-              inputPreview: toolInputPreview(input, token),
             });
           }
           return;
@@ -272,7 +410,7 @@ export class PaseoAdapter implements AgentAdapter {
     let unsubscribe: ReturnType<ReturnType<PaseoApi['agents']['ref']>['timeline']['subscribe']> | undefined;
     const removeStatus = daemon.subscribeConnectionStatus((status) => {
       if (status.status === 'disconnected' || status.status === 'disposed')
-        finish(new Error('Paseo connection closed'));
+        finish(new PaseoConnectionError('Paseo connection closed'));
     });
     try {
       if (!sessionId) {
@@ -297,7 +435,7 @@ export class PaseoAdapter implements AgentAdapter {
         throw new Error('The Paseo session already has an active turn');
       }
       operation.throwIfAborted();
-      yield { type: 'text', sessionId: id };
+      yield { type: 'text', sessionId: id, remoteMessageId: messageId };
       operation.throwIfAborted();
       if (turn.finished) await terminal;
       turn.submitted = true;
@@ -536,15 +674,22 @@ export class PaseoAdapter implements AgentAdapter {
       });
       this.connection = { daemon, api: createPaseoApi(daemon) };
     }
-    await raceAbort(this.connection.daemon.connect(), operation).catch((error: unknown) => {
-      throw this.failure(error);
-    });
+    try {
+      await raceAbort(this.connection.daemon.connect(), operation);
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw new PaseoConnectionError(this.failure(error).message);
+    }
     return this.connection;
   }
 
   private failure(error: unknown): Error {
+    if (error instanceof PaseoConnectionError) return error;
     const token = secret(this.config);
     const message = error instanceof Error ? error.message : String(error);
-    return new Error(redactText(token ? message.replaceAll(token, '[REDACTED]') : message).slice(0, 2_048));
+    const safe = redactText(token ? message.replaceAll(token, '[REDACTED]') : message).slice(0, 2_048);
+    return this.connection?.daemon.isConnected === false && !this.closing.signal.aborted
+      ? new PaseoConnectionError(safe)
+      : new Error(safe);
   }
 }
